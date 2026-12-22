@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -53,3 +53,26 @@ jobs:
           name: VladiMir-TV-Online-${{ github.run_number }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Verify upgrade signature and publish tested build
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v4.1.0
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; not overwriting it."
+            exit 0
+          fi
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/previous.apk" https://github.com/SchwaWladi/VladiMir-TV-Online/releases/download/v.4.0/VladiMirTV.apk
+          fingerprint() {
+            "$apksigner" verify --print-certs "$1" | grep 'certificate SHA-256 digest:' | sort
+          }
+          old="$(fingerprint "$RUNNER_TEMP/previous.apk")"
+          new="$(fingerprint "$apk")"
+          test -n "$old" && test "$old" = "$new"
+          cp "$apk" "$RUNNER_TEMP/VladiMirTV.apk"
+          gh release create "$tag" "$RUNNER_TEMP/VladiMirTV.apk" --target "$GITHUB_SHA" --title "VladiMir TV 4.1.0" --notes "Adaptive TV home layout, compact tiles, hidden left menu, full-aspect preview. Device testing pending."

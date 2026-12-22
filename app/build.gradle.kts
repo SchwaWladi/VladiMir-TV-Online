@@ -11,8 +11,8 @@ android {
         applicationId = "com.vladimirtv.online"
         minSdk = 23
         targetSdk = 28
-        versionCode = 4
-        versionName = "3.0.0"
+        versionCode = 5
+        versionName = "4.1.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

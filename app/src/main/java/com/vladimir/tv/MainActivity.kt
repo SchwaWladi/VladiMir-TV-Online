@@ -341,6 +341,29 @@ class MainActivity : Activity() {
 
     private val remoteFocusColor = Color.rgb(231, 54, 155)
     private var settingsButton: Button? = null
+    private var homeNavigation: ScrollView? = null
+    private var homeMenuFirst: View? = null
+    private var homeMenuReturn: View? = null
+    private var homeDefaultFocus: View? = null
+    private val homeMenuEdges = mutableSetOf<Int>()
+    private var homeConsumedKey: Int? = null
+
+    private fun openHomeNavigation() {
+        val menu = homeNavigation ?: return
+        if (menu.visibility == View.VISIBLE) return
+        homeMenuReturn = currentFocus
+        menu.visibility = View.VISIBLE
+        menu.bringToFront()
+        homeMenuFirst?.requestFocus()
+    }
+
+    private fun closeHomeNavigation() {
+        val menu = homeNavigation ?: return
+        if (menu.visibility != View.VISIBLE) return
+        menu.visibility = View.GONE
+        (homeMenuReturn ?: homeDefaultFocus)?.requestFocus()
+        homeMenuReturn = null
+    }
 
     private fun moduleEnabled(key: String, default: Boolean = true) = prefs.getBoolean("module_$key", default)
 
@@ -634,6 +657,11 @@ class MainActivity : Activity() {
 
     private fun scaffold(page: String) {
         stopHomePreview()
+        homeNavigation = null
+        homeMenuFirst = null
+        homeMenuReturn = null
+        homeDefaultFocus = null
+        homeMenuEdges.clear()
         networkSpeedMonitor?.let(clockHandler::removeCallbacks)
         networkSpeedMonitor = null
         networkSpeedView = null
@@ -641,6 +669,8 @@ class MainActivity : Activity() {
         clockHandler.removeCallbacks(bufferTimeout)
         internetPairGeneration++
         if (isPhone()) window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+        else window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
+            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
         closeSidePanel()
         current = page
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -655,9 +685,17 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(12), dp(if (page == "home" && !isPhone()) 2 else 10),
+                dp(12), dp(if (page == "home" && !isPhone()) 2 else 10))
         }
 
+        if (page == "home" && !isPhone()) {
+            header.addView(button("☰") { openHomeNavigation() }.apply {
+                contentDescription = tr("Открыть меню", "Menü öffnen", "Open menu")
+                id = View.generateViewId()
+                homeMenuEdges.add(id)
+            }, LinearLayout.LayoutParams(dp(54), dp(44)))
+        }
         val brand = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -722,7 +760,8 @@ class MainActivity : Activity() {
 
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(20))
+            if (page == "home" && !isPhone()) setPadding(dp(16), dp(4), dp(16), dp(8))
+            else setPadding(dp(16), dp(12), dp(16), dp(20))
         }
 
         scroll.addView(content)
@@ -736,9 +775,8 @@ class MainActivity : Activity() {
     private fun showHome() {
         scaffold("home")
         val phone = isPhone()
-        val workspace = LinearLayout(this).apply {
-            orientation = if (phone) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-        }
+        val workspace = FrameLayout(this)
+        val phoneColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val navigation = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -748,11 +786,25 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(4), 0)
         }
-        workspace.addView(navigation, LinearLayout.LayoutParams(if (phone) -1 else dp(204), if (phone) -2 else -1))
-        workspace.addView(main, if (phone) LinearLayout.LayoutParams(-1, -2)
-            else LinearLayout.LayoutParams(0, -1, 1f))
-        content.addView(workspace, if (phone) LinearLayout.LayoutParams(-1, -2)
-            else LinearLayout.LayoutParams(-1, 0, 1f))
+        if (phone) {
+            phoneColumn.addView(navigation, LinearLayout.LayoutParams(-1, -2))
+            phoneColumn.addView(main, LinearLayout.LayoutParams(-1, -2))
+            content.addView(phoneColumn, LinearLayout.LayoutParams(-1, -2))
+        } else {
+            main.setPadding(0, 0, 0, 0)
+            workspace.addView(main, FrameLayout.LayoutParams(-1, -1))
+            val drawer = ScrollView(this).apply {
+                isFillViewport = true
+                isFocusable = false
+                setBackgroundColor(Color.rgb(19, 28, 43))
+                addView(navigation, ScrollView.LayoutParams(-1, -2))
+                visibility = View.GONE
+            }
+            homeNavigation = drawer
+            workspace.addView(drawer, FrameLayout.LayoutParams(
+                dp(252).coerceAtMost(resources.displayMetrics.widthPixels), -1, Gravity.START))
+            content.addView(workspace, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
 
         val navItems = mutableListOf<View>()
         fun navigationItem(title: String, action: () -> Unit): Button {
@@ -765,7 +817,7 @@ class MainActivity : Activity() {
             navItems.add(item)
             return item
         }
-        val live = if (moduleEnabled("live")) navigationItem(tr("Прямой эфир", "Live-TV", "Live TV")) { showTvMenu() } else null
+        if (moduleEnabled("live")) navigationItem(tr("Прямой эфир", "Live-TV", "Live TV")) { showTvMenu() }
         if (moduleEnabled("guide") || moduleEnabled("archive"))
             navigationItem(tr("Телегид и архив", "Programm und Archiv", "Guide and catch-up")) { showCatalog("guide") }
         if (moduleEnabled("vod")) navigationItem(tr("Видеотека", "Mediathek", "Video library")) { showMediaHub() }
@@ -779,7 +831,7 @@ class MainActivity : Activity() {
         navigationItem(tr("Мои источники", "Meine Quellen", "My sources")) { showSources() }
         navigationItem(tr("Настроить через телефон", "Per Handy einrichten", "Set up from phone")) { showInternetPairing() }
         navigationItem(tr("Настройки", "Einstellungen", "Settings")) { showSettings() }
-        if (!phone) navigation.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+        if (!phone) homeMenuFirst = navItems.firstOrNull()
         val speed = label(tr("Wi-Fi: измеряю…", "WLAN: messe…", "Wi-Fi: measuring…"), 12f, true).apply {
             setTextColor(Color.rgb(172, 208, 246))
             setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -796,8 +848,9 @@ class MainActivity : Activity() {
             ?: items.firstOrNull { it.type == "tv" }
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            minimumHeight = dp(if (phone) 260 else 350)
+            setPadding(dp(if (phone) 18 else 10), dp(if (phone) 16 else 5),
+                dp(if (phone) 18 else 10), dp(if (phone) 16 else 5))
+            minimumHeight = if (phone) dp(260) else 0
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 intArrayOf(Color.rgb(0, 181, 255), Color.rgb(40, 78, 220), Color.rgb(116, 46, 191))).apply {
                 cornerRadius = dp(18).toFloat()
@@ -811,13 +864,28 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            info.addView(label(recent.title, 22f, true))
-            info.addView(label(programmeLine(recent, System.currentTimeMillis()), 15f))
-            summary.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+            val channelTitle = label(recent.title, if (phone) 22f else 18f, true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+            }
+            val programme = label(programmeLine(recent, System.currentTimeMillis()), if (phone) 15f else 13f).apply {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+            }
+            if (phone) {
+                info.addView(channelTitle)
+                info.addView(programme)
+            } else {
+                hero.addView(channelTitle)
+                hero.addView(programme)
+            }
+            if (phone) summary.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
             val monitor = PlayerView(this).apply {
                 useController = false
                 controllerAutoShow = false
-                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setShutterBackgroundColor(Color.BLACK)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 isFocusable = false
@@ -829,8 +897,9 @@ class MainActivity : Activity() {
                 }
                 clipToOutline = true
             }
-            summary.addView(monitor, LinearLayout.LayoutParams(dp(if (phone) 136 else 208), dp(if (phone) 77 else 117))
-                .apply { marginStart = dp(14) })
+            summary.addView(monitor, if (phone)
+                LinearLayout.LayoutParams(dp(136), dp(77)).apply { marginStart = dp(14) }
+                else LinearLayout.LayoutParams(0, -1, 1f))
             hero.addView(summary, LinearLayout.LayoutParams(-1, 0, 1f))
             watch = button(tr("▶ Смотреть канал", "▶ Sender ansehen", "▶ Watch channel")) { play(recent) }
             hero.post { if (current == "home" && !isDestroyed) startHomePreview(recent, monitor) }
@@ -839,7 +908,7 @@ class MainActivity : Activity() {
             watch = button(tr("Добавить телеканалы", "TV-Sender hinzufügen", "Add TV channels")) { showPlaylists() }
         }
         watch.id = View.generateViewId()
-        hero.addView(watch)
+        hero.addView(watch, LinearLayout.LayoutParams(-1, if (phone) -2 else dp(44)))
         val cinema = tile(tr("Видеотека", "Mediathek", "Video library"), "", R.drawable.ic_cinema, accent) {
             showMediaHub()
         }.apply {
@@ -858,7 +927,8 @@ class MainActivity : Activity() {
                     .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC).centerCrop()
                     .error(android.R.drawable.ic_menu_gallery).into(this)
             }
-            cinema.addView(poster, 0, LinearLayout.LayoutParams(-1, dp(92)).apply { bottomMargin = dp(8) })
+            cinema.addView(poster, 0, if (phone) LinearLayout.LayoutParams(-1, dp(92)).apply { bottomMargin = dp(4) }
+                else LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(4) })
             (cinema.getChildAt(3) as? TextView)?.apply {
                 text = entry.title
                 maxLines = 2
@@ -868,11 +938,12 @@ class MainActivity : Activity() {
         val top = LinearLayout(this).apply {
             orientation = if (phone) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             addView(hero, if (phone) LinearLayout.LayoutParams(-1, -2) else
-                LinearLayout.LayoutParams(0, dp(356), 1.05f).apply { marginEnd = dp(8) })
+                LinearLayout.LayoutParams(0, -1, 1.25f).apply { marginEnd = dp(8) })
             addView(cinema, if (phone) LinearLayout.LayoutParams(-1, dp(88)) else
                 LinearLayout.LayoutParams(0, -1, 1f))
         }
-        main.addView(top, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+        main.addView(top, if (phone) LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) }
+            else LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(6) })
 
         val actions = LinearLayout(this).apply {
             orientation = if (phone) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
@@ -884,6 +955,16 @@ class MainActivity : Activity() {
             params.setMargins(dp(4), dp(4), dp(4), dp(4))
             val card = tile(title, "", icon, accent, action)
             card.getChildAt(card.childCount - 1).visibility = View.GONE
+            if (!phone) {
+                card.setPadding(dp(8), dp(3), dp(8), dp(3))
+                (card.getChildAt(0) as? ImageView)?.layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+                (card.getChildAt(1) as? TextView)?.apply {
+                    textSize = 14f
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(3), 0, dp(3), 0)
+                }
+            }
             posterEntry?.let { entry ->
                 card.orientation = LinearLayout.HORIZONTAL
                 card.getChildAt(0)?.visibility = View.GONE
@@ -894,8 +975,11 @@ class MainActivity : Activity() {
                     Glide.with(this@MainActivity).load(entry.logo).centerCrop()
                         .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC).into(this)
                 }
-                card.addView(poster, 0, LinearLayout.LayoutParams(dp(70), dp(90)).apply { marginEnd = dp(10) })
-                (card.getChildAt(2) as? TextView)?.text = title + "\n" + entry.title
+                card.addView(poster, 0, LinearLayout.LayoutParams(dp(if (phone) 70 else 40), dp(if (phone) 70 else 56)).apply { marginEnd = dp(6) })
+                (card.getChildAt(2) as? TextView)?.apply {
+                    text = title + "\n" + entry.title
+                    if (!phone) layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                }
             }
             card.id = View.generateViewId()
             card.gravity = Gravity.CENTER_VERTICAL
@@ -906,22 +990,24 @@ class MainActivity : Activity() {
         quick(tr("Продолжить смотреть", "Weitersehen", "Continue watching"), R.drawable.ic_movie_theater,
             newestVideoPoster()) { showVideoShelf(0) }
         quick(newMoviesTitle(), android.R.drawable.ic_menu_gallery) { openNewMovies() }
-        actions.minimumHeight = dp(108)
+        actions.minimumHeight = if (phone) dp(108) else 0
         main.addView(actions, if (phone) LinearLayout.LayoutParams(-1, -2)
-            else LinearLayout.LayoutParams(-1, 0, 1f))
+            else LinearLayout.LayoutParams(-1, dp((resources.configuration.screenHeightDp / 6).coerceIn(72, 100))))
         if (!phone) {
             navItems.zipWithNext(::focusDown)
+            navItems.firstOrNull()?.let { it.nextFocusUpId = it.id }
+            navItems.lastOrNull()?.let { it.nextFocusDownId = it.id }
             quickItems.zipWithNext(::focusRight)
             settingsButton?.let { focusDown(it, watch) }
-            live?.let { focusRight(it, watch) }
             focusRight(watch, cinema)
-            focusRight(navItems.last(), quickItems.first())
             focusDown(watch, quickItems[1])
             focusDown(cinema, quickItems[2])
             quickItems.first().nextFocusUpId = watch.id
-            navItems.drop(1).dropLast(1).forEach { it.nextFocusRightId = watch.id }
-        }
-        navItems.firstOrNull()?.requestFocus() ?: watch.requestFocus()
+            homeDefaultFocus = watch
+            homeMenuEdges.add(watch.id)
+            homeMenuEdges.add(quickItems.first().id)
+            watch.requestFocus()
+        } else navItems.firstOrNull()?.requestFocus() ?: watch.requestFocus()
     }
 
     private fun startNetworkSpeedMonitor(target: TextView) {
@@ -2961,6 +3047,26 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_UP && homeConsumedKey == event.keyCode) {
+            homeConsumedKey = null
+            return true
+        }
+        if (event.action == KeyEvent.ACTION_DOWN && homeConsumedKey == event.keyCode && event.repeatCount > 0) return true
+        if (current == "home" && homeNavigation != null) {
+            val open = homeNavigation?.visibility == View.VISIBLE
+            val key = event.keyCode
+            val show = !open && (key == KeyEvent.KEYCODE_MENU ||
+                (key == KeyEvent.KEYCODE_DPAD_LEFT && currentFocus?.id?.let { it in homeMenuEdges } == true))
+            val hide = open && (key == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_MENU)
+            if (show || hide) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    homeConsumedKey = key
+                    if (show) openHomeNavigation() else closeHomeNavigation()
+                }
+                return true
+            }
+        }
         if (event.action == KeyEvent.ACTION_DOWN && videoPanelSide != null) restartPanelTimeout()
         if (current != "player" || playbackErrorPanel != null) {
             return super.dispatchKeyEvent(event)
@@ -5721,6 +5827,10 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (current == "home" && homeNavigation?.visibility == View.VISIBLE) {
+            closeHomeNavigation()
+            return
+        }
         if (sidePanel != null) {
             sidePanelBack?.invoke() ?: closeSidePanel()
             return

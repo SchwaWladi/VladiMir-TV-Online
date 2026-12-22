@@ -398,7 +398,7 @@ class MainActivity : Activity() {
     private var pendingApk: java.io.File? = null
 
     private fun versionParts(value: String): List<Int>? {
-        val parts = value.removePrefix("v").split('.')
+        val parts = value.removePrefix("test-").removePrefix("v").split('.')
         if (parts.size != 3) return null
         val numbers = parts.map { it.toIntOrNull()?.takeIf { n -> n >= 0 } }
         return if (numbers.any { it == null }) null else numbers.filterNotNull()
@@ -411,7 +411,7 @@ class MainActivity : Activity() {
         updateInProgress = true
         thread {
             val result = runCatching {
-                val connection = URL("https://api.github.com/repos/SchwaWladi/VladiMir-TV-Online/releases/latest")
+                val connection = URL("https://api.github.com/repos/SchwaWladi/VladiMir-TV-Online/releases?per_page=30")
                     .openConnection() as HttpURLConnection
                 try {
                     connection.connectTimeout = 8_000
@@ -419,18 +419,24 @@ class MainActivity : Activity() {
                     connection.setRequestProperty("Accept", "application/vnd.github+json")
                     if (connection.responseCode == 404) return@runCatching null
                     check(connection.responseCode == 200)
-                    val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                    val tag = release.getString("tag_name")
-                    val next = versionParts(tag) ?: return@runCatching null
-                    val firstDifference = next.zip(installedParts).firstOrNull { it.first != it.second }
-                    if (firstDifference == null || firstDifference.first < firstDifference.second) return@runCatching null
-                    val assets = release.getJSONArray("assets")
-                    val base = "https://github.com/SchwaWladi/VladiMir-TV-Online/releases/download/$tag/"
-                    val asset = (0 until assets.length()).asSequence().map { assets.getJSONObject(it) }
-                        .map { it.optString("browser_download_url") }
-                        .firstOrNull { it.startsWith(base) && it.removePrefix(base).matches(Regex("[A-Za-z0-9._-]+[.]apk")) }
-                        ?: return@runCatching null
-                    Triple(tag, asset, release.optString("body").take(1800))
+                    val releases = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+                    var best: Triple<String, String, String>? = null
+                    var bestVersion = installedParts
+                    for (i in 0 until releases.length()) {
+                        val release = releases.optJSONObject(i) ?: continue
+                        val tag = release.optString("tag_name")
+                        if (!tag.startsWith("test-v") || release.optBoolean("draft")) continue
+                        val next = versionParts(tag) ?: continue
+                        val difference = next.zip(bestVersion).firstOrNull { it.first != it.second }
+                        if (difference == null || difference.first < difference.second) continue
+                        val assets = release.optJSONArray("assets") ?: continue
+                        val expected = "https://github.com/SchwaWladi/VladiMir-TV-Online/releases/download/$tag/VladiMirTV-Test.apk"
+                        val asset = (0 until assets.length()).asSequence().mapNotNull { assets.optJSONObject(it) }
+                            .firstOrNull { it.optString("browser_download_url") == expected } ?: continue
+                        bestVersion = next
+                        best = Triple(tag, asset.optString("browser_download_url"), release.optString("body").take(1800))
+                    }
+                    best
                 } finally {
                     connection.disconnect()
                 }
@@ -716,7 +722,7 @@ class MainActivity : Activity() {
             }
         )
         brand.addView(TextView(this).apply {
-            text = "ONLINE"
+            text = "TEST"
             textSize = 12f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
@@ -764,12 +770,12 @@ class MainActivity : Activity() {
             else setPadding(dp(16), dp(12), dp(16), dp(20))
         }
 
-        scroll.addView(content)
-
-        base.addView(
-            scroll,
-            LinearLayout.LayoutParams(-1, 0, 1f)
-        )
+        if (page == "home" && !isPhone()) {
+            base.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        } else {
+            scroll.addView(content)
+            base.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
     }
 
     private fun showHome() {
@@ -829,6 +835,7 @@ class MainActivity : Activity() {
         if (moduleEnabled("youtube")) navigationItem("YouTube") { openYouTube() }
         if (moduleEnabled("fireplace")) navigationItem(tr("Камин", "Kamin", "Fireplace")) { showFireplace() }
         navigationItem(tr("Мои источники", "Meine Quellen", "My sources")) { showSources() }
+        navigationItem("Успех ТВ") { showUspehSetup() }
         navigationItem(tr("Настроить через телефон", "Per Handy einrichten", "Set up from phone")) { showInternetPairing() }
         navigationItem(tr("Настройки", "Einstellungen", "Settings")) { showSettings() }
         if (!phone) homeMenuFirst = navItems.firstOrNull()
@@ -858,7 +865,9 @@ class MainActivity : Activity() {
         }
         val watch: Button
         if (recent != null) {
-            hero.addView(label(tr("СЕЙЧАС В ЭФИРЕ", "JETZT LIVE", "LIVE NOW"), 14f, true))
+            hero.addView(label(tr("СЕЙЧАС В ЭФИРЕ", "JETZT LIVE", "LIVE NOW"), 14f, true).apply {
+                if (!phone) setPadding(dp(4), dp(2), dp(4), dp(2))
+            })
             val summary = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -900,7 +909,8 @@ class MainActivity : Activity() {
             summary.addView(monitor, if (phone)
                 LinearLayout.LayoutParams(dp(136), dp(77)).apply { marginStart = dp(14) }
                 else LinearLayout.LayoutParams(0, -1, 1f))
-            hero.addView(summary, LinearLayout.LayoutParams(-1, 0, 1f))
+            hero.addView(summary, if (phone) LinearLayout.LayoutParams(-1, dp(88))
+                else LinearLayout.LayoutParams(-1, 0, 1f))
             watch = button(tr("▶ Смотреть канал", "▶ Sender ansehen", "▶ Watch channel")) { play(recent) }
             hero.post { if (current == "home" && !isDestroyed) startHomePreview(recent, monitor) }
         } else {
@@ -916,6 +926,15 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val videoPoster = newestVideoPoster()
+        if (!phone) {
+            cinema.setPadding(dp(8), dp(4), dp(8), dp(4))
+            (cinema.getChildAt(1) as? TextView)?.apply {
+                textSize = 18f
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+        }
         if (videoPoster == null) cinema.getChildAt(cinema.childCount - 1).visibility = View.GONE
         videoPoster?.let { entry ->
             val poster = ImageView(this).apply {
@@ -939,7 +958,7 @@ class MainActivity : Activity() {
             orientation = if (phone) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             addView(hero, if (phone) LinearLayout.LayoutParams(-1, -2) else
                 LinearLayout.LayoutParams(0, -1, 1.25f).apply { marginEnd = dp(8) })
-            addView(cinema, if (phone) LinearLayout.LayoutParams(-1, dp(88)) else
+            addView(cinema, if (phone) LinearLayout.LayoutParams(-1, if (videoPoster == null) dp(88) else -2) else
                 LinearLayout.LayoutParams(0, -1, 1f))
         }
         main.addView(top, if (phone) LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) }
@@ -1521,6 +1540,8 @@ class MainActivity : Activity() {
             val icon = if (index == 3) android.R.drawable.btn_star_big_on else android.R.drawable.ic_menu_recent_history
             tiles.add(name, icon, accent) { showVideoShelf(index) }
         }
+        tiles.add(tr("Каталог VPortal", "VPortal-Katalog", "VPortal catalog"),
+            R.drawable.ic_movie_theater, Color.rgb(255, 102, 153)) { openVideoPortal() }
         tiles.add(tr("Плейлисты видеотеки", "Mediathek-Playlisten", "Video library playlists"),
             android.R.drawable.ic_menu_add, Color.rgb(255, 196, 106)) { manageVodPlaylists() }
     }
@@ -2519,7 +2540,7 @@ class MainActivity : Activity() {
         prefs.edit().putString("private_playlist:$url", title).apply()
     }
 
-    private fun editList(index: Int) {
+    private fun editList(index: Int, defaultName: String = "") {
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -2528,7 +2549,7 @@ class MainActivity : Activity() {
         val name = EditText(this).apply {
             hint = tr("Название", "Name", "Name")
             setSingleLine(true)
-            setText(lists.getOrNull(index)?.first ?: "")
+            setText(lists.getOrNull(index)?.first ?: defaultName)
         }
 
         val storedAddress = lists.getOrNull(index)?.second
@@ -4630,12 +4651,37 @@ class MainActivity : Activity() {
             tr("Телепрограмма XMLTV", "TV-Programm (XMLTV)", "TV guide (XMLTV)") to { editEpg() },
             tr("Плейлисты видеотеки", "Mediathek-Playlisten", "Video library playlists") to { manageVodPlaylists(true) },
             "VPortal" to { editVideoPortal(true) },
+            "Успех ТВ" to { showUspehSetup(true) },
             tr("Настройка через интернет", "Über Internet einrichten", "Set up over internet") to { showInternetPairing(true) }
         )
         AlertDialog.Builder(this)
             .setTitle(tr("Источники", "Quellen", "Sources"))
             .setItems(sources.map { it.first }.toTypedArray()) { _, index -> sources[index].second() }
             .setNeutralButton(tr("С телефона · QR", "Per Handy · QR", "From phone · QR")) { _, _ -> showRemote(authorized = true) }
+            .setNegativeButton(tr("Закрыть", "Schließen", "Close"), null)
+            .show()
+    }
+
+    private fun showUspehSetup(authorized: Boolean = false) {
+        if (!authorized) {
+            requirePlaylistPin { showUspehSetup(true) }
+            return
+        }
+        val choices = arrayOf(
+            tr("Телеканалы — M3U из личного кабинета", "TV — M3U aus dem Kundenkonto", "TV — M3U from your account"),
+            tr("Видеотека — M3U", "Mediathek — M3U", "Video library — M3U"),
+            tr("Видеотека — VPortal (если выдана ссылка)", "Mediathek — VPortal (falls vorhanden)", "Video library — VPortal (if supplied)"),
+            tr("Настроить через телефон", "Per Handy einrichten", "Set up from phone")
+        )
+        AlertDialog.Builder(this).setTitle("Успех ТВ")
+            .setItems(choices) { _, choice ->
+                when (choice) {
+                    0 -> editList(-1, "Успех ТВ")
+                    1 -> editVodUrl()
+                    2 -> editVideoPortal(true)
+                    3 -> showRemote(authorized = true)
+                }
+            }
             .setNegativeButton(tr("Закрыть", "Schließen", "Close"), null)
             .show()
     }

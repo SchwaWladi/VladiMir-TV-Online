@@ -8,7 +8,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.vladimirtv.online"
+        applicationId = "com.vladimirtv.online.test"
         minSdk = 23
         targetSdk = 28
         versionCode = 5

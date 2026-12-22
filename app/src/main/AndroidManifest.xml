@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <application android:label="ВладиМир TV Онлайн" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="true" android:banner="@drawable/tv_banner" android:icon="@drawable/ic_online_app">
+    <application android:label="ВладиМир TV Test" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="true" android:banner="@drawable/tv_banner" android:icon="@drawable/ic_online_app">
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
             android:exported="false"

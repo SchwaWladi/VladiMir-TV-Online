@@ -163,6 +163,25 @@ class MainActivity : Activity() {
     private val remoteToken = UUID.randomUUID()
         .toString().replace("-", "")
 
+    private fun installationId(): String {
+        prefs.getString("installation_id", null)?.let { if (it.matches(Regex("[0-9A-F]{16}"))) return it }
+        val bytes = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }
+        val id = bytes.joinToString("") { "%02X".format(Locale.ROOT, it.toInt() and 0xff) }
+        prefs.edit().putString("installation_id", id).apply()
+        return id
+    }
+
+    private fun deviceIdLabel() = installationId().chunked(4).joinToString("-")
+
+    private fun addDeviceIdentity(target: LinearLayout) {
+        target.addView(label(tr("ID устройства", "Geräte-ID", "Device ID") + ": " + deviceIdLabel(), 20f, true))
+        target.addView(label(tr("ID установки ВладиМир TV, не MAC. Сохраняется при обновлениях. Сам по себе не даёт удалённый доступ.",
+            "VladiMir-TV-Installations-ID, keine MAC. Bleibt bei Updates erhalten. Sie gewährt allein keinen Fernzugriff.",
+            "VladiMir TV installation ID, not a MAC. Retained across updates. It does not grant remote access by itself."), 13f))
+    }
+
+    private fun protectedSources() = prefs.getBoolean("protected_sources", false)
+
     @Volatile private var remoteStarting = false
     @Volatile private var remoteRunning = false
 
@@ -862,15 +881,14 @@ class MainActivity : Activity() {
         if (!phone) homeMenuFirst = navItems.firstOrNull()
         val speed = label(tr("Wi-Fi: измеряю…", "WLAN: messe…", "Wi-Fi: measuring…"), 12f, true).apply {
             setTextColor(Color.rgb(172, 208, 246))
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            maxLines = 1
             background = GradientDrawable().apply {
                 setColor(Color.rgb(26, 43, 66))
                 cornerRadius = dp(10).toFloat()
             }
             networkSpeedView = this
         }
-        navigation.addView(speed, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        startNetworkSpeedMonitor(speed)
 
         val recent = channelHistory().firstNotNullOfOrNull { url -> items.firstOrNull { it.type == "tv" && it.url == url } }
             ?: items.firstOrNull { it.type == "tv" }
@@ -1043,6 +1061,8 @@ class MainActivity : Activity() {
         actions.minimumHeight = if (phone) dp(108) else 0
         main.addView(actions, if (phone) LinearLayout.LayoutParams(-1, -2)
             else LinearLayout.LayoutParams(-1, dp((resources.configuration.screenHeightDp / 6).coerceIn(72, 100))))
+        main.addView(speed, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+        startNetworkSpeedMonitor(speed)
         if (!phone) {
             navItems.zipWithNext(::focusDown)
             navItems.firstOrNull()?.let { it.nextFocusUpId = it.id }
@@ -1413,6 +1433,7 @@ class MainActivity : Activity() {
         val saved = prefs.getString(parentalPinKey, "1111") ?: "1111"
         fun enterNewPin() {
             askParentalPin(tr("Новый PIN", "Neue PIN", "New PIN")) { pin ->
+                if (protectedSources() && pin == "1111") return@askParentalPin false
                 prefs.edit().putString(parentalPinKey, pin).apply()
                 true
             }
@@ -1444,7 +1465,7 @@ class MainActivity : Activity() {
     }
 
     private fun requirePlaylistPin(action: () -> Unit) {
-        if (!prefs.getBoolean("require_pin_for_sources", true)) action()
+        if (!protectedSources() && !prefs.getBoolean("require_pin_for_sources", true)) action()
         else requireParentalPin(tr("PIN для доступа к источникам", "PIN für Quellenzugriff", "PIN for source settings"), action)
     }
 
@@ -2709,7 +2730,7 @@ class MainActivity : Activity() {
         }
 
         val storedAddress = lists.getOrNull(index)?.second
-        val privateAddress = storedAddress?.takeIf { importedPlaylistName(it) != null }
+        val privateAddress = storedAddress?.takeIf { protectedSources() || importedPlaylistName(it) != null }
         val url = EditText(this).apply {
             hint = "https://..."
             setSingleLine(true)
@@ -2966,7 +2987,7 @@ class MainActivity : Activity() {
             }
             return
         }
-        if (entry.type == "movies" && prefs.getInt("vod_player_type", 0) == 1 && tryExternalPlayer(streamUrl)) return
+        if (entry.type == "movies" && !protectedSources() && prefs.getInt("vod_player_type", 0) == 1 && tryExternalPlayer(streamUrl)) return
         nextEpisode = null
         returnToLiveAfterArchive = returnToLive && archived != null && entry.type == "tv"
         val liveTv = entry.type == "tv" && archived == null
@@ -4342,7 +4363,7 @@ class MainActivity : Activity() {
     }
 
     private fun editVodUrl(original: String? = null) {
-        val privateTitle = original?.let(::importedPlaylistName)
+        val privateTitle = original?.let { importedPlaylistName(it) ?: if (protectedSources()) "M3U" else null }
         if (original != null && privateTitle != null) {
             AlertDialog.Builder(this).setTitle(privateTitle)
                 .setNeutralButton(tr("Удалить", "Entfernen", "Remove")) { _, _ ->
@@ -4408,7 +4429,7 @@ class MainActivity : Activity() {
                     options.getOrNull(index)?.let { (value, _) -> prefs.edit().putInt(key, value).apply() }
                     dialog.dismiss()
                     if (current in setOf("settings", "settings_section")) {
-                        showSettings(section, authorized = section in setOf("tv_playlists", "vod_playlists", "stalker"))
+                        showSettings(section, authorized = section in setOf("tv_playlists", "vod_playlists", "stalker", "epg"))
                         if (key == "buffer_size_seconds") {
                             AlertDialog.Builder(this)
                                 .setTitle(tr("Буфер сохранён", "Puffer gespeichert", "Buffer saved"))
@@ -4453,7 +4474,11 @@ class MainActivity : Activity() {
 
     private var lastSettingsItem: String? = null
     private fun showSettings(section: String? = null, authorized: Boolean = false) {
-        if (!authorized && section in setOf("tv_playlists", "vod_playlists", "stalker")) {
+        if (!authorized && section == "parental") {
+            requireParentalPin(tr("PIN администратора", "Admin-PIN", "Admin PIN")) { showSettings(section, true) }
+            return
+        }
+        if (!authorized && section in setOf("tv_playlists", "vod_playlists", "stalker", "epg")) {
             requirePlaylistPin { showSettings(section, authorized = true) }
             return
         }
@@ -4485,6 +4510,19 @@ class MainActivity : Activity() {
                     "Require PIN for adult channels"), "require_pin_for_adult_channels", true))
                 content.addView(settingToggle(tr("Запрашивать PIN при настройке источников", "PIN für Quellenverwaltung verlangen",
                     "Require PIN to manage sources"), "require_pin_for_sources", true))
+                content.addView(button((if (protectedSources()) "✓ " else "□ ") + tr("Защищённые источники · семейный режим",
+                    "Geschützte Quellen · Familienmodus", "Protected sources · family mode")) {
+                    if (!protectedSources() && prefs.getString(parentalPinKey, "1111") == "1111") {
+                        toast(tr("Сначала смени стандартный PIN 1111", "Zuerst Standard-PIN 1111 ändern", "Change default PIN 1111 first"))
+                        return@button
+                    }
+                    val enable = !protectedSources()
+                    prefs.edit().putBoolean("protected_sources", enable).apply()
+                    showSettings("parental", true)
+                })
+                content.addView(label(tr("В семейном режиме PIN обязателен для настройки источников, а видео открывается только во встроенном плеере. Это защита интерфейса, не DRM.",
+                    "Im Familienmodus ist die Quellen-PIN Pflicht; Videos laufen nur im internen Player. Oberflächenschutz, kein DRM.",
+                    "Family mode requires the source PIN and forces built-in video playback. Interface protection, not DRM."), 13f))
                 content.addView(label(tr("PIN взрослых каналов и PIN настройки источников переключаются отдельно.",
                     "Die PIN für Erwachsenen-Kanäle und Quellenverwaltung werden getrennt gesteuert.",
                     "Adult-channel PIN and source-management PIN are controlled separately."), 13f))
@@ -4764,6 +4802,7 @@ class MainActivity : Activity() {
                 }
             }
             "system" -> {
+                addDeviceIdentity(content)
                 content.addView(settingToggle(tr("Запускать приложение при включении устройства", "App beim Gerätestart öffnen",
                     "Launch app when device starts"), "system_start_on_boot", false))
                 content.addView(settingToggle(tr("Закрывать приложение кнопкой Назад с главного экрана", "App mit Zurück auf dem Startbildschirm schließen",
@@ -4777,7 +4816,7 @@ class MainActivity : Activity() {
                     openSystemIntent(android.provider.Settings.ACTION_WIFI_SETTINGS)
                 })
                 content.addView(button(tr("Удалить настройки и восстановить значения по умолчанию", "Einstellungen löschen und Standardwerte wiederherstellen",
-                    "Clear settings and restore defaults")) { resetOnlineSettings() })
+                    "Clear settings and restore defaults")) { requirePlaylistPin { resetOnlineSettings() } })
             }
             "radio" -> {
                 content.addView(button(tr("Радио и музыка", "Radio und Musik", "Radio and music")) { showMusicHub() })
@@ -5387,7 +5426,7 @@ class MainActivity : Activity() {
         val options = epgSourceOptions()
         val selectionKey = playlistGuideKey()?.let { "${it}_sources" }
         val selected = selectionKey?.let { prefs.getStringSet(it, null) }
-            ?: setOf("playlist", "manual", "xtream", "de", "ru")
+            ?: (setOf("playlist", "manual", "xtream", "de", "ru") + customEpgUrls().indices.map { "custom_$it" })
         val addresses = options.keys.asSequence().filter { it in selected }.flatMap { options[it]?.second.orEmpty().asSequence() }
             .filter { it.startsWith("http://") || it.startsWith("https://") }.distinct().toList()
         if (addresses.isEmpty()) {
@@ -5533,15 +5572,7 @@ class MainActivity : Activity() {
         val schedule = mutableMapOf<String, MutableList<Programme>>()
         val names = mutableMapOf<String, MutableSet<String>>()
         val icons = mutableMapOf<String, String>()
-        val timeFormat = SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US).apply { isLenient = false }
-        val timeSeparator = Regex("\\s+")
-        fun time(value: String?): Long {
-            val parts = value.orEmpty().trim().split(timeSeparator, limit = 2)
-            val stamp = parts[0]
-            if (stamp.length !in listOf(8, 10, 12, 14) || !stamp.all(Char::isDigit)) return 0L
-            val zone = parts.getOrNull(1)?.replace(":", "") ?: "+0000"
-            return runCatching { timeFormat.parse(stamp.padEnd(14, '0') + " " + zone)?.time ?: 0L }.getOrDefault(0L)
-        }
+        fun time(value: String?): Long = EpgTime.parse(value)
         try {
             val status = connection.responseCode
             if (status !in 200..299) throw java.io.IOException("HTTP $status")
@@ -5813,6 +5844,7 @@ class MainActivity : Activity() {
         }
         scaffold("remote_internet")
         sectionTitle(tr("Настройка через интернет", "Über Internet einrichten", "Set up over internet"))
+        addDeviceIdentity(content)
         content.addView(button(tr("Адрес сервера подключения", "Adresse des Verbindungsservers", "Pairing server address")) {
             val field = EditText(this).apply {
                 hint = "https://…"
@@ -5835,8 +5867,9 @@ class MainActivity : Activity() {
         })
         val address = prefs.getString("pairing_server", "").orEmpty()
         if (address.isBlank()) {
-            content.addView(label(tr("Укажи HTTPS-адрес своего сервера подключения.",
-                "Gib die HTTPS-Adresse deines Verbindungsservers ein.", "Enter your HTTPS pairing server address.")))
+            content.addView(label(tr("Сервер не подключён. Удалённая передача через интернет пока недоступна. Настрой свой HTTPS-сервер для разовой QR-передачи.",
+                "Kein Server verbunden. Internet-Fernübertragung noch nicht verfügbar. HTTPS-Server für einmalige QR-Übertragung einrichten.",
+                "No server connected. Internet transfer is not available yet. Configure an HTTPS server for one-time QR transfer.")))
             return
         }
         val ticket = internetPairGeneration
@@ -6041,12 +6074,16 @@ class MainActivity : Activity() {
                                     toast(tr("VPortal сохранён", "VPortal gespeichert", "VPortal saved"))
                                 }
                                 "tv" -> {
-                                    lists.add(name.ifBlank { "Playlist ${lists.size + 1}" } to url)
-                                    activeList = lists.lastIndex
+                                    val title = name.ifBlank { "Playlist ${lists.size + 1}" }
+                                    storeImportedPlaylistName(url, title)
+                                    val existing = lists.indexOfFirst { it.second == url }
+                                    if (existing < 0) lists.add(title to url) else lists[existing] = title to url
+                                    activeList = if (existing < 0) lists.lastIndex else existing
                                     saveLists()
                                     loadPlaylist(activeList)
                                 }
                                 "vod" -> {
+                                    storeImportedPlaylistName(url, name.ifBlank { "M3U" })
                                     saveVodPlaylistUrls(vodPlaylistUrls() + url)
                                 }
                                 "epg" -> {

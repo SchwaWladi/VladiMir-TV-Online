@@ -45,7 +45,7 @@ jobs:
           keytool -list -keystore "$signing_file" -storepass android -alias androiddebugkey >/dev/null
           mv "$signing_file" "$HOME/.android/debug.keystore"
 
-      - name: Run archive unit tests and build APK
+      - name: Run archive, EPG and other unit tests and build APK
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
 
       - name: Verify test APK identity and signature
@@ -62,13 +62,13 @@ jobs:
           key="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)"
           [[ -n "$signed" && "$signed" == "$key" ]]
           mkdir -p "$RUNNER_TEMP/previous-test"
-          gh release download test-v4.1.3 --pattern VladiMirTV-Test.apk --dir "$RUNNER_TEMP/previous-test"
+          gh release download test-v4.1.4 --pattern VladiMirTV-Test.apk --dir "$RUNNER_TEMP/previous-test"
           "$apksigner" verify --print-certs "$RUNNER_TEMP/previous-test/VladiMirTV-Test.apk" > "$RUNNER_TEMP/previous-cert.txt"
           previous="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/previous-cert.txt" | sort -u)"
           [[ -n "$previous" && "$signed" == "$previous" ]]
           "$aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep "^package:" "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='com.vladimirtv.online.test' versionCode='9' versionName='4.1.4'" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.vladimirtv.online.test' versionCode='10' versionName='4.1.5'" "$RUNNER_TEMP/badging.txt"
           grep -F "application-label:'ВладиМир TV Test'" "$RUNNER_TEMP/badging.txt"
           cp "$apk" "$RUNNER_TEMP/VladiMirTV-Test.apk"
           sha256sum "$RUNNER_TEMP/VladiMirTV-Test.apk"
@@ -76,7 +76,7 @@ jobs:
       - name: Save verified test APK
         uses: actions/upload-artifact@v4
         with:
-          name: VladiMir-TV-Test-4.1.4
+          name: VladiMir-TV-Test-4.1.5
           path: ${{ runner.temp }}/VladiMirTV-Test.apk
           if-no-files-found: error
 
@@ -86,9 +86,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=test-v4.1.4
+          tag=test-v4.1.5
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Test release already exists; not overwriting it."
             exit 0
           fi
-          gh release create "$tag" "$RUNNER_TEMP/VladiMirTV-Test.apk" --target "$GITHUB_SHA" --prerelease --latest=false --title "VladiMir TV Test 4.1.4" --notes "Installs alongside old VladiMir TV Online; separate settings and playlists. Unified radio and music, PCM-reactive light visualization, dynamic version header and direct live TV on home. Retains provider setup and VK web library. Provider and device tests pending."
+          gh release create "$tag" "$RUNNER_TEMP/VladiMirTV-Test.apk" --target "$GITHUB_SHA" --prerelease --latest=false --title "VladiMir TV Test 4.1.5" --notes "Installs alongside old VladiMir TV Online; separate settings and playlists. Restored always-visible network traffic footer, local installation ID, family source protection, XMLTV timestamp parsing and custom EPG defaults. Persistent remote management requires a deployed server; VK native catalog not implemented. Provider and device tests pending."

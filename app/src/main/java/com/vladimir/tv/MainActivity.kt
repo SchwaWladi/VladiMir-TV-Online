@@ -664,6 +664,7 @@ class MainActivity : Activity() {
     }
 
     private fun scaffold(page: String) {
+        closeVkVideo()
         stopHomePreview()
         homeNavigation = null
         homeMenuFirst = null
@@ -828,8 +829,8 @@ class MainActivity : Activity() {
         if (moduleEnabled("live")) navigationItem(tr("Прямой эфир", "Live-TV", "Live TV")) { showTvMenu() }
         if (moduleEnabled("guide") || moduleEnabled("archive"))
             navigationItem(tr("Телегид и архив", "Programm und Archiv", "Guide and catch-up")) { showCatalog("guide") }
-        if (moduleEnabled("vod")) navigationItem(tr("Видеотека", "Mediathek", "Video library")) { showMediaHub() }
-        if (moduleEnabled("online")) navigationItem(tr("Онлайн", "Online", "Online")) { showOnlineHub() }
+        if (phone && moduleEnabled("vod")) navigationItem(tr("Видеотека", "Mediathek", "Video library")) { showMediaHub() }
+        if (phone && moduleEnabled("online")) navigationItem(tr("Онлайн", "Online", "Online")) { showOnlineHub() }
         if (moduleEnabled("stalker") && prefs.getString("stalker_url", "").orEmpty().isNotBlank())
             navigationItem("Stalker Portal") { showStalkerCategories() }
         if (moduleEnabled("radio")) navigationItem(tr("Радио", "Radio", "Radio")) { showRadioMenu() }
@@ -839,8 +840,9 @@ class MainActivity : Activity() {
         navigationItem(tr("Мои источники", "Meine Quellen", "My sources")) { showSources() }
         navigationItem("Онлайн ТВ Э") { showIlookSetup() }
         navigationItem("Онлайн ТВ У") { showUspehSetup() }
+        if (moduleEnabled("vk_video")) navigationItem(tr("▶ Видеотека ВКонтакте", "▶ VK Video", "▶ VK Video library")) { openVkVideo() }
         navigationItem(tr("Настроить через телефон", "Per Handy einrichten", "Set up from phone")) { showInternetPairing() }
-        navigationItem(tr("Настройки", "Einstellungen", "Settings")) { showSettings() }
+        if (phone) navigationItem(tr("Настройки", "Einstellungen", "Settings")) { showSettings() }
         if (!phone) homeMenuFirst = navItems.firstOrNull()
         val speed = label(tr("Wi-Fi: измеряю…", "WLAN: messe…", "Wi-Fi: measuring…"), 12f, true).apply {
             setTextColor(Color.rgb(172, 208, 246))
@@ -1543,6 +1545,10 @@ class MainActivity : Activity() {
             val icon = if (index == 3) android.R.drawable.btn_star_big_on else android.R.drawable.ic_menu_recent_history
             tiles.add(name, icon, accent) { showVideoShelf(index) }
         }
+        if (moduleEnabled("online")) tiles.add(tr("Онлайн-кинотеатр", "Online-Kino", "Online cinema"),
+            R.drawable.ic_cinema, accent) { showOnlineHub() }
+        if (moduleEnabled("vk_video")) tiles.add(tr("Видеотека ВКонтакте", "VK Video", "VK Video library"),
+            R.drawable.ic_movie_theater, accent) { openVkVideo() }
         tiles.add(tr("Каталог VPortal", "VPortal-Katalog", "VPortal catalog"),
             R.drawable.ic_movie_theater, Color.rgb(255, 102, 153)) { openVideoPortal() }
         tiles.add(tr("Плейлисты видеотеки", "Mediathek-Playlisten", "Video library playlists"),
@@ -1763,6 +1769,128 @@ class MainActivity : Activity() {
         content.addView(button(tr("Все музыкальные станции", "Alle Musikstationen", "All music stations")) {
             loadMusicStations(tag = "music")
         })
+    }
+
+    private var vkView: android.webkit.WebView? = null
+    private var vkFullscreen: View? = null
+    private var vkFullscreenCallback: android.webkit.WebChromeClient.CustomViewCallback? = null
+    private var vkOldSystemUi = 0
+
+    private fun hideVkFullscreen() {
+        val custom = vkFullscreen ?: return
+        vkFullscreen = null
+        (custom.parent as? android.view.ViewGroup)?.removeView(custom)
+        val callback = vkFullscreenCallback
+        vkFullscreenCallback = null
+        callback?.onCustomViewHidden()
+        window.decorView.systemUiVisibility = vkOldSystemUi
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        vkView?.requestFocus()
+    }
+
+    private fun closeVkVideo() {
+        hideVkFullscreen()
+        val view = vkView ?: return
+        vkView = null
+        view.stopLoading()
+        view.onPause()
+        (view.parent as? android.view.ViewGroup)?.removeView(view)
+        view.destroy()
+    }
+
+    private fun openVkVideo() {
+        scaffold("vk_video")
+        // The VK site requires its own web player. Keep it inside the app, not in an extracted or modified stream.
+        base.removeViewAt(base.childCount - 1)
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        val search = EditText(this).apply {
+            hint = tr("Поиск видео ВКонтакте", "VK Videos suchen", "Search VK videos")
+            setSingleLine(true)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            textSize = 16f
+        }
+        val view = android.webkit.WebView(this)
+        vkView = view
+        val status = label("", 13f).apply { visibility = View.GONE }
+        fun go(address: String) {
+            if (!VkVideoLinks.allowed(address)) return
+            status.visibility = View.GONE
+            view.loadUrl(address)
+            view.requestFocus()
+        }
+        fun runSearch() {
+            val text = search.text.toString().trim()
+            if (text.isNotBlank()) {
+                (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .hideSoftInputFromWindow(search.windowToken, 0)
+                go(VkVideoLinks.search(text))
+            }
+        }
+        search.setOnEditorActionListener { _, action, _ ->
+            if (action == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) { runSearch(); true } else false
+        }
+        bar.addView(button(tr("Видео", "Videos", "Videos")) { go(VkVideoLinks.HOME) })
+        bar.addView(button(tr("Клипы", "Clips", "Clips")) { go(VkVideoLinks.CLIPS) })
+        bar.addView(search, LinearLayout.LayoutParams(0, dp(48), 1f))
+        bar.addView(button(tr("Поиск", "Suchen", "Search")) { runSearch() })
+        bar.addView(button(tr("Назад", "Zurück", "Back")) { if (view.canGoBack()) view.goBack() else showHome() })
+        base.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        base.addView(status, LinearLayout.LayoutParams(-1, -2))
+        base.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+        view.setBackgroundColor(Color.BLACK)
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mediaPlaybackRequiresUserGesture = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+        }
+        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
+        view.webViewClient = object : android.webkit.WebViewClient() {
+            override fun shouldOverrideUrlLoading(web: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean =
+                request.isForMainFrame && !VkVideoLinks.allowed(request.url.toString())
+            @Suppress("DEPRECATION")
+            override fun shouldOverrideUrlLoading(web: android.webkit.WebView, url: String): Boolean =
+                !VkVideoLinks.allowed(url)
+            override fun onReceivedError(web: android.webkit.WebView, request: android.webkit.WebResourceRequest,
+                error: android.webkit.WebResourceError) {
+                if (request.isForMainFrame && vkView === web) {
+                    status.text = tr("VK Видео недоступно. Проверь интернет или попробуй другой раздел.",
+                        "VK Video nicht erreichbar. Internet prüfen oder einen anderen Bereich öffnen.",
+                        "VK Video unavailable. Check your connection or try another section.")
+                    status.visibility = View.VISIBLE
+                }
+            }
+        }
+        view.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onShowCustomView(custom: View, callback: android.webkit.WebChromeClient.CustomViewCallback) {
+                if (vkView !== view || vkFullscreen != null) { callback.onCustomViewHidden(); return }
+                vkOldSystemUi = window.decorView.systemUiVisibility
+                vkFullscreen = custom
+                vkFullscreenCallback = callback
+                val host = findViewById<FrameLayout>(android.R.id.content)
+                host.addView(custom, FrameLayout.LayoutParams(-1, -1))
+                custom.requestFocus()
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            }
+            override fun onHideCustomView() { hideVkFullscreen() }
+            override fun onPermissionRequest(request: android.webkit.PermissionRequest) { request.deny() }
+        }
+        view.loadUrl(VkVideoLinks.HOME)
+        search.requestFocus()
     }
 
     private fun openYouTube() {
@@ -4326,6 +4454,8 @@ class MainActivity : Activity() {
                 })
             }
             "tv_playlists" -> {
+                content.addView(button("Онлайн ТВ Э") { showIlookSetup(true) })
+                content.addView(button("Онлайн ТВ У") { showUspehSetup(true) })
                 content.addView(button(tr("Управление ТВ-плейлистами M3U", "TV-Playlisten verwalten (M3U)", "Manage TV playlists (M3U)")) {
                     showPlaylists(true)
                 })
@@ -4353,6 +4483,8 @@ class MainActivity : Activity() {
                 content.addView(button(tr("VPortal с телефона · QR", "VPortal per Handy · QR", "VPortal from phone · QR")) {
                     showRemote("vportal", authorized = true)
                 })
+                content.addView(button("Онлайн ТВ Э · VPortal") { editVideoPortal(true, "ilook") })
+                content.addView(button("Онлайн ТВ У · VPortal") { editVideoPortal(true, "uspeh") })
                 content.addView(button("VPortal") { editVideoPortal(true) })
                 content.addView(button(tr("Добавить или изменить ссылку M3U", "M3U-Link hinzufügen oder ändern", "Add or edit M3U URL")) {
                     manageVodPlaylists(true)
@@ -4576,6 +4708,7 @@ class MainActivity : Activity() {
                     "radio" to tr("Радио и музыка", "Radio und Musik", "Radio and music"),
                     "music" to tr("Музыкальные станции", "Musikstationen", "Music stations"),
                     "youtube" to "YouTube",
+                    "vk_video" to tr("Видеотека ВКонтакте", "VK Video", "VK Video library"),
                     "fireplace" to tr("Заставка «Камин»", "Kamin-Bildschirmschoner", "Fireplace screensaver"),
                     "studio" to tr("Студийная сетка каналов", "Studio-Senderraster", "Studio channel grid"),
                     "pip" to tr("Картинка-в-картинке", "Bild-in-Bild", "Picture-in-picture"),
@@ -6015,6 +6148,12 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (vkFullscreen != null) { hideVkFullscreen(); return }
+        if (current == "vk_video" && sidePanel == null) {
+            val web = vkView
+            if (web?.canGoBack() == true) web.goBack() else showHome()
+            return
+        }
         if (current == "home" && homeNavigation?.visibility == View.VISIBLE) {
             closeHomeNavigation()
             return
@@ -6089,6 +6228,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         playbackScreenStarted = true
+        vkView?.onResume()
         if (current == "home") {
             homePreviewPlayer?.play()
             networkSpeedView?.let(::startNetworkSpeedMonitor)
@@ -6118,6 +6258,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        vkView?.onPause()
         playbackScreenStarted = false
         playbackStartedAt = null
         homePreviewPlayer?.pause()
@@ -6135,6 +6276,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        closeVkVideo()
         internetPairGeneration++
         clockHandler.removeCallbacksAndMessages(null)
         stopHomePreview()

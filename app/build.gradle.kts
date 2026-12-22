@@ -11,8 +11,8 @@ android {
         applicationId = "com.vladimirtv.online.test"
         minSdk = 23
         targetSdk = 28
-        versionCode = 5
-        versionName = "4.1.0"
+        versionCode = 6
+        versionName = "4.1.1"
     }
     signingConfigs {
         getByName("debug") {
@@ -35,6 +35,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core:1.13.1")
     implementation("com.github.bumptech.glide:glide:4.16.0")
     implementation("com.google.zxing:core:3.5.3")

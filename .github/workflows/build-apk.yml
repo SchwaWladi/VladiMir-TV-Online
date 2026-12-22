@@ -45,10 +45,12 @@ jobs:
           keytool -list -keystore "$signing_file" -storepass android -alias androiddebugkey >/dev/null
           mv "$signing_file" "$HOME/.android/debug.keystore"
 
-      - name: Build APK
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Run archive unit tests and build APK
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
 
       - name: Verify test APK identity and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           apk=app/build/outputs/apk/debug/app-debug.apk
@@ -59,9 +61,14 @@ jobs:
           signed="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/cert.txt" | sort -u)"
           key="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)"
           [[ -n "$signed" && "$signed" == "$key" ]]
+          mkdir -p "$RUNNER_TEMP/previous-test"
+          gh release download test-v4.1.0 --pattern VladiMirTV-Test.apk --dir "$RUNNER_TEMP/previous-test"
+          "$apksigner" verify --print-certs "$RUNNER_TEMP/previous-test/VladiMirTV-Test.apk" > "$RUNNER_TEMP/previous-cert.txt"
+          previous="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/previous-cert.txt" | sort -u)"
+          [[ -n "$previous" && "$signed" == "$previous" ]]
           "$aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep "^package:" "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='com.vladimirtv.online.test' versionCode='5' versionName='4.1.0'" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.vladimirtv.online.test' versionCode='6' versionName='4.1.1'" "$RUNNER_TEMP/badging.txt"
           grep -F "application-label:'ВладиМир TV Test'" "$RUNNER_TEMP/badging.txt"
           cp "$apk" "$RUNNER_TEMP/VladiMirTV-Test.apk"
           sha256sum "$RUNNER_TEMP/VladiMirTV-Test.apk"
@@ -69,7 +76,7 @@ jobs:
       - name: Save verified test APK
         uses: actions/upload-artifact@v4
         with:
-          name: VladiMir-TV-Test-4.1.0
+          name: VladiMir-TV-Test-4.1.1
           path: ${{ runner.temp }}/VladiMirTV-Test.apk
           if-no-files-found: error
 
@@ -79,9 +86,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=test-v4.1.0
+          tag=test-v4.1.1
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Test release already exists; not overwriting it."
             exit 0
           fi
-          gh release create "$tag" "$RUNNER_TEMP/VladiMirTV-Test.apk" --target "$GITHUB_SHA" --prerelease --latest=false --title "VladiMir TV Test 4.1.0" --notes "Installs alongside old VladiMir TV Online; separate settings and playlists. Responsive TV screen, hidden navigation, uncropped live preview, compact tiles, VPortal and Uspeh TV source setup. Provider and device tests pending."
+          gh release create "$tag" "$RUNNER_TEMP/VladiMirTV-Test.apk" --target "$GITHUB_SHA" --prerelease --latest=false --title "VladiMir TV Test 4.1.1" --notes "Installs alongside old VladiMir TV Online; separate settings and playlists. Archive template and remote seeking fixes, EPG matching and provider priority fixes. Provider and device tests pending."

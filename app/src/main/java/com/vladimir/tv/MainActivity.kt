@@ -81,6 +81,7 @@ class MainActivity : Activity() {
     private var returnToLiveAfterArchive = false
     private var liveChannelPlayback = false
     private var playingArchiveProgramme: Programme? = null
+    private var archivePlaybackAnchorMs = 0L
     private var videoPanelSide: Boolean? = null
     private var guideWaitingForData = false
     @Volatile private var epgLoadGeneration = 0
@@ -2718,9 +2719,6 @@ class MainActivity : Activity() {
                     "@append:" + source else source
                 val declaredDays = (attrs["catchup-days"] ?: attrs["tvg-rec"] ?: attrs["timeshift"] ?: attrs["catchup-window"])
                     ?.trim()?.toIntOrNull()?.coerceIn(0, 30)
-                val xtreamUrl = Regex("""/live/[^/]+/[^/]+/[^/]+(?:\.ts|\.m3u8)?(?:[?#]|$)""", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(line)
-                if (catchupMode.isBlank() && xtreamUrl) catchupMode = "xc"
                 if (catchupMode.isBlank() && source.isNotBlank()) catchupMode =
                     if (catchup.startsWith("@append:")) "append" else "default"
                 val fallbackMode = prefs.getString("m3u_catchup_fallback", "auto").orEmpty()
@@ -2779,11 +2777,12 @@ class MainActivity : Activity() {
         entry: Entry, streamUrl: String = entry.url, archived: Programme? = null,
         channelOrder: List<Entry>? = null,
         returnToLive: Boolean = false,
-        categoryAuthorized: Boolean = false
+        categoryAuthorized: Boolean = false,
+        archiveStartAt: Long? = null
     ) {
         if (entry.type == "tv" && !categoryAuthorized && adultCategory.containsMatchIn(entry.group)) {
             withCategoryAccess(entry.group) {
-                play(entry, streamUrl, archived, channelOrder, returnToLive, categoryAuthorized = true)
+                play(entry, streamUrl, archived, channelOrder, returnToLive, categoryAuthorized = true, archiveStartAt = archiveStartAt)
             }
             return
         }
@@ -2797,7 +2796,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (isDestroyed || requestGeneration != stalkerPlayGeneration) return@runOnUiThread
                     if (stream.isSuccess) play(entry.copy(stalkerResolved = true), stream.getOrThrow(), archived,
-                        channelOrder, returnToLive, categoryAuthorized = true)
+                        channelOrder, returnToLive, categoryAuthorized = true, archiveStartAt = archiveStartAt)
                     else toast(tr("Портал не выдал поток: ${stream.exceptionOrNull()?.message.orEmpty()}",
                         "Portal hat keinen Stream geliefert: ${stream.exceptionOrNull()?.message.orEmpty()}",
                         "Portal did not return a stream: ${stream.exceptionOrNull()?.message.orEmpty()}"))
@@ -2814,6 +2813,7 @@ class MainActivity : Activity() {
         }
         liveChannelPlayback = liveTv
         playingArchiveProgramme = archived
+        archivePlaybackAnchorMs = archiveStartAt ?: archived?.start ?: 0L
         closeSidePanel()
         clockHandler.removeCallbacks(bufferTimeout)
         cancelPlaybackRetry()
@@ -3094,14 +3094,17 @@ class MainActivity : Activity() {
         }
         val key = event.keyCode
         if (!liveChannelPlayback) {
-            if (playingArchiveProgramme == null || key != KeyEvent.KEYCODE_DPAD_LEFT) {
-                return super.dispatchKeyEvent(event)
+            if (playingArchiveProgramme == null || sidePanel != null) return super.dispatchKeyEvent(event)
+            if (key == KeyEvent.KEYCODE_MEDIA_REWIND || key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+                if (event.action == KeyEvent.ACTION_DOWN) seekArchiveBy(if (key == KeyEvent.KEYCODE_MEDIA_REWIND) -30_000L else 30_000L)
+                return true
             }
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && sidePanel == null) {
-                playerView?.hideController()
-                showSideGuide()
+            val controllerVisible = playerView?.findViewById<View>(androidx.media3.ui.R.id.exo_controller)?.isShown == true
+            if (key == KeyEvent.KEYCODE_DPAD_LEFT && !controllerVisible) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) showSideGuide()
+                return true
             }
-            return true
+            return super.dispatchKeyEvent(event)
         }
         val panelOpen = sidePanel != null
         val handled = key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT ||
@@ -3487,10 +3490,12 @@ class MainActivity : Activity() {
     }
 
     private fun guideChannelId(entry: Entry): String? {
-        entry.epgId.takeIf { it in epgSchedule || it in epgIcons }?.let { return it }
-        if (prefs.getInt("epg_match_mode", 2) == 0) return null
-        return sequenceOf(entry.epgId, entry.title, entry.title.trim().replace(qualitySuffix, ""))
-            .flatMap { guideNameKeys(it).asSequence() }.mapNotNull(epgAliases::get).firstOrNull()
+        entry.epgId.takeIf { epgSchedule[it]?.isNotEmpty() == true }?.let { return it }
+        val fallback = entry.epgId.takeIf { it in epgIcons }
+        if (prefs.getInt("epg_match_mode", 2) == 0) return fallback
+        val ids = sequenceOf(entry.epgId, entry.title, entry.title.trim().replace(qualitySuffix, ""))
+            .flatMap { guideNameKeys(it).asSequence() }.mapNotNull(epgAliases::get).distinct().toList()
+        return ids.firstOrNull { epgSchedule[it]?.isNotEmpty() == true } ?: fallback ?: ids.firstOrNull()
     }
 
     private fun webUrl(base: String, value: String): String? {
@@ -3518,9 +3523,6 @@ class MainActivity : Activity() {
             val start = startMs / 1000L
             val stop = stopMs / 1000L
             val now = playbackTime / 1000L
-            fun datePart(pattern: String): String = SimpleDateFormat(pattern, Locale.ROOT).format(Date(startMs))
-            fun appendQuery(base: String, query: String): String =
-                base + (if ('?' in base) "&" else "?") + query.removePrefix("?").removePrefix("&")
             fun flussonic(): String? = runCatching {
                 val source = URL(entry.url)
                 val path = source.path.substringBeforeLast('/', "") + "/timeshift_abs-$start.ts"
@@ -3545,17 +3547,10 @@ class MainActivity : Activity() {
                 mode in setOf("fs", "flussonic") && template.isBlank() -> flussonic()
                 template.isNotBlank() || mode.isNotBlank() -> runCatching {
                     val append = template.startsWith("@append:") || mode in setOf("append", "shift", "siptv")
-                    var resolved = template.removePrefix("@append:").ifBlank { queryTemplate }
-                        .replace("&amp;", "&")
-                        .replace("{utcend}", stop.toString()).replace("${'$'}{end}", stop.toString())
-                        .replace("{utc}", start.toString()).replace("${'$'}{start}", start.toString())
-                        .replace("{start}", start.toString()).replace("{end}", stop.toString())
-                        .replace("${'$'}{duration}", (stop - start).toString()).replace("{duration}", (stop - start).toString())
-                        .replace("{lutc}", now.toString()).replace("${'$'}{now}", now.toString())
-                        .replace("{Y}", datePart("yyyy")).replace("{m}", datePart("MM")).replace("{d}", datePart("dd"))
-                        .replace("{H}", datePart("HH")).replace("{M}", datePart("mm")).replace("{S}", datePart("ss"))
-                    val address = if (append) appendQuery(entry.url, resolved)
-                    else if (resolved.startsWith("http://") || resolved.startsWith("https://")) resolved
+                    val resolved = ArchiveSupport.resolveTemplate(template.removePrefix("@append:").ifBlank { queryTemplate },
+                        start, stop, now, startMs)
+                    val address = if (resolved.startsWith("http://") || resolved.startsWith("https://")) resolved
+                    else if (append || resolved.startsWith("?") || resolved.startsWith("&")) ArchiveSupport.appendQuery(entry.url, resolved)
                     else URL(URL(entry.url), resolved).toString()
                     address.takeIf { !it.contains('{') && (it.startsWith("https://") || it.startsWith("http://")) }
                 }.getOrNull()
@@ -3569,6 +3564,29 @@ class MainActivity : Activity() {
 
         }
         return null
+    }
+
+    private fun seekArchiveBy(delta: Long) {
+        val programme = playingArchiveProgramme ?: return
+        val entry = currentEntry ?: return
+        val playback = player ?: return
+        val position = playback.currentPosition.coerceAtLeast(0L)
+        if (playback.isCurrentMediaItemSeekable) {
+            val duration = playback.duration
+            val limit = if (duration > 0) duration - 1 else (programme.stop - archivePlaybackAnchorMs - 1).coerceAtLeast(0L)
+            playback.seekTo((position + delta).coerceIn(0L, limit.coerceAtLeast(0L)))
+            playerView?.showController()
+            return
+        }
+        // Some catch-up servers expose a non-seekable stream. Re-request the same programme at a new UTC start.
+        val target = (archivePlaybackAnchorMs + position + delta).coerceIn(programme.start, programme.stop - 1)
+        val replay = archiveUrl(entry, programme.copy(start = target), System.currentTimeMillis())
+        if (replay == null) {
+            toast(tr("Перемотка недоступна для этого потока", "Spulen für diesen Stream nicht verfügbar", "Seeking unavailable for this stream"))
+            return
+        }
+        play(entry, replay, archived = programme, returnToLive = returnToLiveAfterArchive,
+            categoryAuthorized = true, archiveStartAt = target)
     }
 
     private fun showSideGuide(requestedPage: Int? = null) {
@@ -3597,6 +3615,17 @@ class MainActivity : Activity() {
         body.addView(label(entry.title, 19f, true).apply {
             if (overVideo) setShadowLayer(5f, 0f, 1f, Color.BLACK)
         })
+        if (overVideo && playingArchiveProgramme != null) {
+            body.addView(videoOverlayButton(tr("▶ Прямой эфир", "▶ Live-TV", "▶ Live TV")) {
+                play(entry, channelOrder = playbackChannels)
+            })
+            body.addView(videoOverlayButton(tr("« 30 секунд", "« 30 Sekunden", "« 30 seconds")) {
+                closeSidePanel(); seekArchiveBy(-30_000L)
+            })
+            body.addView(videoOverlayButton(tr("30 секунд »", "30 Sekunden »", "30 seconds »")) {
+                closeSidePanel(); seekArchiveBy(30_000L)
+            })
+        }
         val schedule = guideEntries(entry)
         if (schedule.isEmpty()) {
             body.addView(label(tr("Нет EPG для этого канала. Добавь XMLTV в настройках.",
@@ -5072,7 +5101,7 @@ class MainActivity : Activity() {
         val selectionKey = playlistGuideKey()?.let { "${it}_sources" }
         val selected = selectionKey?.let { prefs.getStringSet(it, null) }
             ?: setOf("playlist", "manual", "xtream", "de", "ru")
-        val addresses = selected.asSequence().flatMap { options[it]?.second.orEmpty().asSequence() }
+        val addresses = options.keys.asSequence().filter { it in selected }.flatMap { options[it]?.second.orEmpty().asSequence() }
             .filter { it.startsWith("http://") || it.startsWith("https://") }.distinct().toList()
         if (addresses.isEmpty()) {
             showEpgStatus(tr("Нет отмеченных адресов EPG", "Keine ausgewählten EPG-Adressen",
@@ -5117,7 +5146,8 @@ class MainActivity : Activity() {
                     }
                 }
                 val uniqueAliases = aliases.mapNotNull { (key, ids) ->
-                    ids.singleOrNull()?.let { key to it }
+                    (ids.filter { schedule[it]?.isNotEmpty() == true }.singleOrNull()
+                        ?: ids.singleOrNull())?.let { key to it }
                 }.toMap()
                 val sorted = schedule.mapValues { (id, entries) ->
                     val past = cached?.programmes?.get(id).orEmpty()
@@ -5125,16 +5155,7 @@ class MainActivity : Activity() {
                     (entries + past).distinctBy { it.start }.sortedBy { it.start }.toMutableList()
                 }
                 val snapshot = CachedGuide(sorted, uniqueAliases, icons.toMap(), now)
-                val airingIds = sorted.filterValues { entries ->
-                    entries.any { now in it.start until it.stop }
-                }.keys
-                val complete = channels.all { entry ->
-                    val id = entry.epgId.takeIf { it in sorted }
-                        ?: sequenceOf(entry.epgId, entry.title, entry.title.trim().replace(qualitySuffix, ""))
-                            .flatMap { guideNameKeys(it).asSequence() }.mapNotNull(uniqueAliases::get).firstOrNull()
-                    id != null && id in airingIds
-                }
-                val finished = lastSource || complete
+                val finished = lastSource
                 if (finished && sorted.isNotEmpty()) {
                     runCatching { writeGuideCache(cacheKey, now, snapshot, generation) }
                 }
@@ -5153,6 +5174,7 @@ class MainActivity : Activity() {
                 return finished
             }
             val results = mutableListOf<String>()
+            val feedPriority = mutableMapOf<String, Int>()
             val threadCount = if (prefs.getBoolean("epg_parallel", true)) minOf(4, addresses.size) else 1
             val executor = java.util.concurrent.Executors.newFixedThreadPool(threadCount.coerceAtLeast(1))
         val completed = java.util.concurrent.ExecutorCompletionService<Pair<Int, Result<GuideFeed>>>(executor)
@@ -5186,11 +5208,19 @@ class MainActivity : Activity() {
                                 it.message.orEmpty() else it.javaClass.simpleName
                         }.orEmpty()))
                     if (feed != null) {
-                        feed.programmes.forEach { (id, entries) -> schedule.getOrPut(id) { mutableListOf() }.addAll(entries) }
+                        feed.programmes.forEach { (id, entries) ->
+                            val previous = feedPriority[id] ?: Int.MAX_VALUE
+                            val combined = schedule.getOrPut(id) { mutableListOf() }
+                            if (index < previous) {
+                                combined.addAll(0, entries)
+                                feedPriority[id] = index
+                            } else combined.addAll(entries)
+                        }
                         feed.names.forEach { (id, aliases) -> names.getOrPut(id) { mutableSetOf() }.addAll(aliases) }
                         feed.icons.forEach { (id, icon) -> icons.putIfAbsent(id, icon) }
                     }
-                    finished = (feed != null || count == addresses.size) && publish(count == addresses.size)
+                    // Keep waiting for the preferred playlist guide even if a faster fallback matched every channel.
+                    finished = publish(count == addresses.size)
                 }
             } finally {
                 executor.shutdownNow()
@@ -5305,7 +5335,7 @@ class MainActivity : Activity() {
                                 "programme" -> if (channel.isNotBlank() && title.isNotBlank() && start > 0L &&
                                     stop > start && stop > now - guideHistoryWindowMs && start < now + 3L * 86400000) {
                                     val programmes = schedule.getOrPut(channel) { mutableListOf() }
-                                    if (programmes.size < 600 && storedProgrammes < 60_000) {
+                                    if (programmes.size < 600 && storedProgrammes < 120_000) {
                                         programmes.add(Programme(channel, start, stop, title, description))
                                         storedProgrammes++
                                     }

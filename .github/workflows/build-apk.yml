@@ -44,6 +44,22 @@ jobs:
           keytool -list -keystore "$signing_file" -storepass android -alias androiddebugkey >/dev/null
           mv "$signing_file" "$HOME/.android/debug.keystore"
 
+      - name: Check restored key against previous APK
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/previous.apk" https://github.com/SchwaWladi/VladiMir-TV-Online/releases/download/v.4.0/VladiMirTV.apk
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$apksigner" verify --print-certs "$RUNNER_TEMP/previous.apk" > "$RUNNER_TEMP/old-cert.txt"
+          cat "$RUNNER_TEMP/old-cert.txt"
+          old="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/old-cert.txt" | sort -u)"
+          key="$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)"
+          printf 'Previous APK signer: %s\nRestored keystore certificate: %s\n' "$old" "$key"
+          if [[ -z "$old" || "$old" != "$key" ]]; then
+            echo "::error::Restored key does not match the previous APK. Original signing key required."
+            exit 1
+          fi
+
       - name: Build APK
         run: gradle --no-daemon :app:assembleDebug
 
@@ -54,7 +70,7 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Verify upgrade signature and publish tested build
+      - name: Verify upgrade signature and publish build
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,12 +83,21 @@ jobs:
           fi
           apk=app/build/outputs/apk/debug/app-debug.apk
           apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          curl --fail --location --retry 2 -o "$RUNNER_TEMP/previous.apk" https://github.com/SchwaWladi/VladiMir-TV-Online/releases/download/v.4.0/VladiMirTV.apk
-          fingerprint() {
-            "$apksigner" verify --print-certs "$1" | grep 'certificate SHA-256 digest:' | sort
-          }
-          old="$(fingerprint "$RUNNER_TEMP/previous.apk")"
-          new="$(fingerprint "$apk")"
-          test -n "$old" && test "$old" = "$new"
+          "$apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/new-cert.txt"
+          cat "$RUNNER_TEMP/new-cert.txt"
+          old="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/old-cert.txt" | sort -u)"
+          new="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' "$RUNNER_TEMP/new-cert.txt" | sort -u)"
+          printf 'Previous APK signer: %s\nNew APK signer: %s\n' "$old" "$new"
+          if [[ -z "$old" || "$old" != "$new" ]]; then
+            echo "::error::APK signing certificate mismatch"
+            exit 1
+          fi
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          old_package="$("$aapt" dump badging "$RUNNER_TEMP/previous.apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          new_package="$("$aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          old_version="$("$aapt" dump badging "$RUNNER_TEMP/previous.apk" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p")"
+          new_version="$("$aapt" dump badging "$apk" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p")"
+          printf 'Previous APK: %s versionCode=%s\nNew APK: %s versionCode=%s\n' "$old_package" "$old_version" "$new_package" "$new_version"
+          [[ -n "$old_package" && "$old_package" == "$new_package" && "$old_version" =~ ^[0-9]+$ && "$new_version" =~ ^[0-9]+$ && "$new_version" -gt "$old_version" ]]
           cp "$apk" "$RUNNER_TEMP/VladiMirTV.apk"
           gh release create "$tag" "$RUNNER_TEMP/VladiMirTV.apk" --target "$GITHUB_SHA" --title "VladiMir TV 4.1.0" --notes "Adaptive TV home layout, compact tiles, hidden left menu, full-aspect preview. Device testing pending."

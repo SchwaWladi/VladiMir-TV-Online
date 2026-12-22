@@ -72,6 +72,9 @@ class MainActivity : Activity() {
         getSharedPreferences("vladimir_online", MODE_PRIVATE)
     }
 
+    private val musicLevel = MusicLevelSink()
+    private var musicLights: MusicLightView? = null
+
     private val items = mutableListOf<Entry>()
     private val vodItems = mutableListOf<Entry>()
     private val vodPlaylistItems = linkedMapOf<String, List<Entry>>()
@@ -238,10 +241,21 @@ class MainActivity : Activity() {
                 else -> 128 * 1024 * 1024
             })
             .build()
-        player = ExoPlayer.Builder(this).setLoadControl(loadControl).build()
+        val renderers = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(androidx.media3.exoplayer.audio.TeeAudioProcessor(musicLevel)))
+                    .build()
+            }
+        }
+        player = ExoPlayer.Builder(this, renderers).setLoadControl(loadControl).build()
         setMediaSessionEnabled(prefs.getBoolean("system_media_session", true))
         player?.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                musicLights?.invalidate()
                 if (isPlaying) {
                     playbackStartedAt = android.os.SystemClock.elapsedRealtime()
                     clearLiveStreamNotice()
@@ -664,6 +678,8 @@ class MainActivity : Activity() {
     }
 
     private fun scaffold(page: String) {
+        musicLevel.enabled = false
+        musicLights = null
         closeVkVideo()
         stopHomePreview()
         homeNavigation = null
@@ -725,7 +741,8 @@ class MainActivity : Activity() {
             }
         )
         brand.addView(TextView(this).apply {
-            text = "TEST"
+            text = tr("Версия", "Version", "Version") + " " +
+                packageManager.getPackageInfo(packageName, 0).versionName
             textSize = 12f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
@@ -826,15 +843,14 @@ class MainActivity : Activity() {
             navItems.add(item)
             return item
         }
-        if (moduleEnabled("live")) navigationItem(tr("Прямой эфир", "Live-TV", "Live TV")) { showTvMenu() }
         if (moduleEnabled("guide") || moduleEnabled("archive"))
             navigationItem(tr("Телегид и архив", "Programm und Archiv", "Guide and catch-up")) { showCatalog("guide") }
         if (phone && moduleEnabled("vod")) navigationItem(tr("Видеотека", "Mediathek", "Video library")) { showMediaHub() }
         if (phone && moduleEnabled("online")) navigationItem(tr("Онлайн", "Online", "Online")) { showOnlineHub() }
         if (moduleEnabled("stalker") && prefs.getString("stalker_url", "").orEmpty().isNotBlank())
             navigationItem("Stalker Portal") { showStalkerCategories() }
-        if (moduleEnabled("radio")) navigationItem(tr("Радио", "Radio", "Radio")) { showRadioMenu() }
-        if (moduleEnabled("music")) navigationItem(tr("Музыка", "Musik", "Music")) { showMusicHub() }
+        if (moduleEnabled("radio_music", moduleEnabled("radio") || moduleEnabled("music")))
+            navigationItem(tr("♫ Радио и музыка", "♫ Radio und Musik", "♫ Radio and music")) { showMusicHub() }
         if (moduleEnabled("youtube")) navigationItem("YouTube") { openYouTube() }
         if (moduleEnabled("fireplace")) navigationItem(tr("Камин", "Kamin", "Fireplace")) { showFireplace() }
         navigationItem(tr("Мои источники", "Meine Quellen", "My sources")) { showSources() }
@@ -923,7 +939,17 @@ class MainActivity : Activity() {
             watch = button(tr("Добавить телеканалы", "TV-Sender hinzufügen", "Add TV channels")) { showPlaylists() }
         }
         watch.id = View.generateViewId()
-        hero.addView(watch, LinearLayout.LayoutParams(-1, if (phone) -2 else dp(44)))
+        val liveButton = button(tr("Прямой эфир", "Live-TV", "Live TV")) { showTvMenu() }.apply {
+            id = View.generateViewId()
+            if (!phone) textSize = 14f
+            visibility = if (moduleEnabled("live")) View.VISIBLE else View.GONE
+        }
+        val heroActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(watch, LinearLayout.LayoutParams(0, if (phone) -2 else dp(44), 1f))
+            addView(liveButton, LinearLayout.LayoutParams(0, if (phone) -2 else dp(44), 1f).apply { marginStart = dp(6) })
+        }
+        hero.addView(heroActions, LinearLayout.LayoutParams(-1, -2))
         val cinema = tile(tr("Видеотека", "Mediathek", "Video library"), "", R.drawable.ic_cinema, accent) {
             showMediaHub()
         }.apply {
@@ -1023,7 +1049,11 @@ class MainActivity : Activity() {
             navItems.lastOrNull()?.let { it.nextFocusDownId = it.id }
             quickItems.zipWithNext(::focusRight)
             settingsButton?.let { focusDown(it, watch) }
-            focusRight(watch, cinema)
+            if (liveButton.visibility == View.VISIBLE) {
+                focusRight(watch, liveButton)
+                focusRight(liveButton, cinema)
+                focusDown(liveButton, quickItems[1])
+            } else focusRight(watch, cinema)
             focusDown(watch, quickItems[1])
             focusDown(cinema, quickItems[2])
             quickItems.first().nextFocusUpId = watch.id
@@ -1726,22 +1756,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showRadioMenu() {
-        scaffold("radio_menu")
-        sectionTitle(tr("Радио", "Radio", "Radio"))
-        content.addView(label(tr("Открытые радиопотоки из каталога Radio Browser. Доступность зависит от станции.",
-            "Öffentliche Streams aus dem Radio-Browser-Verzeichnis. Die Verfügbarkeit hängt vom Sender ab.",
-            "Public streams from Radio Browser. Each station's availability depends on its broadcaster."), 14f))
-        content.addView(button(tr("Радио Германии", "Radio Deutschland", "German radio")) { startRadio("DE") })
-        content.addView(button(tr("Радио России", "Radio Russland", "Russian radio")) { startRadio("RU") })
-    }
+    private fun showRadioMenu() { showMusicHub() }
 
     private fun showMusicHub() {
         scaffold("music_hub")
-        sectionTitle(tr("Бесплатные музыкальные станции", "Kostenlose Musikstationen", "Free music stations"))
+        sectionTitle(tr("Радио и музыка", "Radio und Musik", "Radio and music"))
         content.addView(label(tr("Открытые интернет-радиостанции из каталога Radio Browser. Это музыкальные эфиры, не загрузка отдельных песен.",
             "Öffentliche Internetradios aus dem Radio-Browser-Verzeichnis. Musikstreams, keine einzelnen Song-Downloads.",
             "Public internet radio stations from Radio Browser. These are music streams, not individual song downloads."), 14f))
+        content.addView(button(tr("Радио Германии", "Radio Deutschland", "German radio")) { startRadio("DE") })
+        content.addView(button(tr("Радио России", "Radio Russland", "Russian radio")) { startRadio("RU") })
         content.addView(button(tr("Поиск станции", "Sender suchen", "Search stations")) {
             val field = EditText(this).apply {
                 hint = tr("Название станции", "Sendername", "Station name")
@@ -2946,6 +2970,11 @@ class MainActivity : Activity() {
         nextEpisode = null
         returnToLiveAfterArchive = returnToLive && archived != null && entry.type == "tv"
         val liveTv = entry.type == "tv" && archived == null
+        val audioOnly = entry.type == "radio" || entry.type == "music"
+        musicLights = null
+        musicLevel.enabled = false
+        musicLevel.reset()
+        musicLevel.enabled = audioOnly && prefs.getBoolean("music_visualizer", true)
         if (liveTv && (channelOrder != null || current != "player" || !liveChannelPlayback)) {
             playbackChannels = (channelOrder ?: allChannelsInOrder()).filter { it.type == "tv" }.distinctBy { it.url }
         }
@@ -3022,14 +3051,28 @@ class MainActivity : Activity() {
             frame.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
         }
         if (entry.type == "tv") showChannelInfo(frame, entry, archived)
-        if (entry.type == "radio" || entry.type == "music") {
+        if (audioOnly) {
+            if (musicLevel.enabled) {
+                val lights = MusicLightView(this, musicLevel) { playbackScreenStarted && player?.isPlaying == true }
+                musicLights = lights
+                view.overlayFrameLayout?.addView(lights, FrameLayout.LayoutParams(-1, -1))
+            }
             val stationType = if (entry.type == "music") tr("Музыкальная станция", "Musikstation", "Music station")
                 else tr("Интернет-радио", "Internetradio", "Internet radio")
-            val station = label("♫  ${entry.title}\n$stationType", 25f, true).apply {
+            val station = label("♫  ${entry.title}\n$stationType", 22f, true).apply {
                 gravity = Gravity.CENTER
-                setBackgroundColor(0xBB09194F.toInt())
+                setBackgroundColor(0x99101B35.toInt())
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                isFocusable = false
+                isClickable = false
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
             }
-            frame.addView(station, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            val stationParams = FrameLayout.LayoutParams(-2, -2, if (musicLevel.enabled) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER)
+            stationParams.topMargin = dp(18)
+            stationParams.marginStart = dp(80)
+            stationParams.marginEnd = dp(80)
+            (view.overlayFrameLayout ?: frame).addView(station, stationParams)
         }
         setContentView(frame)
         view.requestFocus()
@@ -4705,8 +4748,7 @@ class MainActivity : Activity() {
                     "vod" to tr("Медиатека", "Mediathek", "Video library"),
                     "online" to tr("Онлайн-кинотеатр", "Online-Kino", "Online cinema"),
                     "stalker" to tr("Stalker / Ministra", "Stalker / Ministra", "Stalker / Ministra"),
-                    "radio" to tr("Радио и музыка", "Radio und Musik", "Radio and music"),
-                    "music" to tr("Музыкальные станции", "Musikstationen", "Music stations"),
+                    "radio_music" to tr("Радио и музыка", "Radio und Musik", "Radio and music"),
                     "youtube" to "YouTube",
                     "vk_video" to tr("Видеотека ВКонтакте", "VK Video", "VK Video library"),
                     "fireplace" to tr("Заставка «Камин»", "Kamin-Bildschirmschoner", "Fireplace screensaver"),
@@ -4715,7 +4757,8 @@ class MainActivity : Activity() {
                     "recent_started" to tr("Недавно начавшиеся передачи", "Kürzlich gestartete Sendungen", "Recently started programmes")
                 )
                 modules.forEach { (key, title) ->
-                    content.addView(settingToggle(title, "module_$key", key != "studio", onChanged = {
+                    val default = if (key == "radio_music") moduleEnabled("radio") || moduleEnabled("music") else key != "studio"
+                    content.addView(settingToggle(title, "module_$key", default, onChanged = {
                         if (current == "settings_section") showSettings("modules")
                     }))
                 }
@@ -4737,10 +4780,9 @@ class MainActivity : Activity() {
                     "Clear settings and restore defaults")) { resetOnlineSettings() })
             }
             "radio" -> {
-                content.addView(button(tr("Слушать радио Германии", "Deutsches Radio hören", "Listen to German radio")) { startRadio("DE") })
-                content.addView(button(tr("Слушать радио России", "Russisches Radio hören", "Listen to Russian radio")) { startRadio("RU") })
+                content.addView(button(tr("Радио и музыка", "Radio und Musik", "Radio and music")) { showMusicHub() })
+                content.addView(settingToggle(tr("Светомузыка", "Lichtvisualisierung", "Music visualization"), "music_visualizer", true))
                 content.addView(button(tr("Открыть YouTube", "YouTube öffnen", "Open YouTube")) { openYouTube() })
-                content.addView(button(tr("Бесплатные музыкальные станции", "Kostenlose Musikstationen", "Free music stations")) { showMusicHub() })
                 content.addView(label(tr("Каталог бесплатный; отдельные радиостанции могут менять адрес или ограничивать доступ.",
                     "Das Verzeichnis ist kostenlos; einzelne Sender können Adressen ändern oder den Zugriff beschränken.",
                     "The directory is free; individual stations may change URLs or restrict access."), 13f))
@@ -6188,6 +6230,8 @@ class MainActivity : Activity() {
             rememberVideoProgress()
             clockHandler.removeCallbacks(saveVideoProgress)
             playingVideo = null
+            musicLevel.enabled = false
+            musicLights = null
             player?.stop()
             clearPlaybackError()
             clearLiveStreamNotice()
@@ -6228,6 +6272,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         playbackScreenStarted = true
+        musicLights?.invalidate()
         vkView?.onResume()
         if (current == "home") {
             homePreviewPlayer?.play()
@@ -6260,6 +6305,7 @@ class MainActivity : Activity() {
     override fun onStop() {
         vkView?.onPause()
         playbackScreenStarted = false
+        musicLights?.invalidate()
         playbackStartedAt = null
         homePreviewPlayer?.pause()
         networkSpeedMonitor?.let(clockHandler::removeCallbacks)

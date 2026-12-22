@@ -64,7 +64,8 @@ class MainActivity : Activity() {
         val videoMetadata: String = "",
         val stalkerId: String = "",
         val stalkerCommand: String = "",
-        val stalkerResolved: Boolean = false
+        val stalkerResolved: Boolean = false,
+        val portalProfile: String = ""
     )
 
     private val prefs by lazy {
@@ -836,7 +837,8 @@ class MainActivity : Activity() {
         if (moduleEnabled("youtube")) navigationItem("YouTube") { openYouTube() }
         if (moduleEnabled("fireplace")) navigationItem(tr("Камин", "Kamin", "Fireplace")) { showFireplace() }
         navigationItem(tr("Мои источники", "Meine Quellen", "My sources")) { showSources() }
-        navigationItem("Успех ТВ") { showUspehSetup() }
+        navigationItem("Онлайн ТВ Э") { showIlookSetup() }
+        navigationItem("Онлайн ТВ У") { showUspehSetup() }
         navigationItem(tr("Настроить через телефон", "Per Handy einrichten", "Set up from phone")) { showInternetPairing() }
         navigationItem(tr("Настройки", "Einstellungen", "Settings")) { showSettings() }
         if (!phone) homeMenuFirst = navItems.firstOrNull()
@@ -1127,7 +1129,7 @@ class MainActivity : Activity() {
     )
 
     private fun videoKey(entry: Entry): String =
-        if (entry.portalRequest.isBlank()) entry.url else "vportal:" + entry.portalRequest
+        if (entry.portalRequest.isBlank()) entry.url else "vportal:" + (if (entry.portalProfile.isBlank()) "" else entry.portalProfile + ":") + entry.portalRequest
 
     private fun videoRecords(): JSONObject = runCatching {
         JSONObject(prefs.getString("video_history", "{}").orEmpty())
@@ -1138,7 +1140,7 @@ class MainActivity : Activity() {
     private fun putVideoRecord(records: JSONObject, entry: Entry, record: JSONObject) {
         record.put("title", entry.title).put("url", entry.url).put("logo", entry.logo)
             .put("description", entry.description).put("portal", entry.portalRequest)
-            .put("collection", entry.portalCollection).put("metadata", entry.videoMetadata)
+            .put("collection", entry.portalCollection).put("metadata", entry.videoMetadata).put("portal_profile", entry.portalProfile)
             .put("updated", System.currentTimeMillis())
         records.put(videoKey(entry), record)
         prefs.edit().putString("video_history", records.toString()).apply()
@@ -1194,7 +1196,7 @@ class MainActivity : Activity() {
             val entry = Entry(record.optString("title"), record.optString("url"), "",
                 logo = record.optString("logo"), type = "movies", description = record.optString("description"),
                 portalRequest = record.optString("portal"), portalCollection = record.optBoolean("collection"),
-                videoMetadata = record.optString("metadata"))
+                videoMetadata = record.optString("metadata"), portalProfile = record.optString("portal_profile"))
             posters.add(entry) {
                 showPosterDetails(entry) { openSavedVideo(entry) { showVideoShelf(mode) } }
             }
@@ -1314,7 +1316,7 @@ class MainActivity : Activity() {
             nextEpisode = onEnded
             return
         }
-        val portal = parseVideoPortal(prefs.getString("video_portal_link", "").orEmpty())
+        val portal = parseVideoPortal(prefs.getString(portalPreference(entry.portalProfile), "").orEmpty(), entry.portalProfile)
         val operation = runCatching { JSONObject(entry.portalRequest) }.getOrNull()
         if (portal == null || operation == null) {
             toast(tr("Проверь настройки VPortal", "VPortal-Einstellungen prüfen", "Check VPortal settings"))
@@ -2542,6 +2544,7 @@ class MainActivity : Activity() {
     }
 
     private fun editList(index: Int, defaultName: String = "") {
+        if (lists.getOrNull(index)?.second == IlookCatalog.SOURCE) { editIlookKey(); return }
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -2604,13 +2607,17 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun loadPlaylist(index: Int) {
+    private fun loadPlaylist(index: Int, onLoaded: (() -> Unit)? = null) {
         val url = lists.getOrNull(index)?.second ?: return
+        val sourceScreen = current
+        val ilook = url == IlookCatalog.SOURCE
+        val ilookKey = if (ilook) prefs.getString("ilook_key", "").orEmpty() else ""
+        val ilookServer = if (ilook) prefs.getString("ilook_server", "").orEmpty() else ""
         updatePlaylistStatus(url, 1)
         thread {
             try {
                 val connection =
-                    URL(url).openConnection() as HttpURLConnection
+                    URL(if (ilook) IlookCatalog.CATALOG_URL else url).openConnection() as HttpURLConnection
 
                 connection.connectTimeout = 15000
                 connection.readTimeout = 30000
@@ -2623,14 +2630,16 @@ class MainActivity : Activity() {
                 val resolvedUrl = connection.url.toString()
                 connection.disconnect()
 
-                val parsed = parseM3u(body, resolvedUrl)
+                val playlistBody = if (ilook) IlookCatalog.withKey(body, ilookServer, ilookKey) else body
+                val parsed = parseM3u(playlistBody, resolvedUrl)
                 require(parsed.isNotEmpty())
-                val guides = m3uGuideUrls(body, resolvedUrl)
+                val guides = m3uGuideUrls(playlistBody, resolvedUrl)
 
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     updatePlaylistStatus(url, 2)
-                    if (index == activeList && lists.getOrNull(index)?.second == url) {
+                    if (index == activeList && lists.getOrNull(index)?.second == url &&
+                        (!ilook || (prefs.getString("ilook_key", "") == ilookKey && prefs.getString("ilook_server", "") == ilookServer))) {
                         playlistGuideUrls = guides
                         val knownChannelUrls = items.map { it.url }.toHashSet()
                         val foundNewChannels = parsed.any { it.type == "tv" && it.url !in knownChannelUrls }
@@ -2641,6 +2650,7 @@ class MainActivity : Activity() {
                         if (foundNewChannels && prefs.getBoolean("refresh_epg_on_channels", true)) loadEpg()
                         toast("${parsed.size} items")
                         if (current == "home") showHome()
+                        if (current == sourceScreen) onLoaded?.invoke()
                     }
                 }
             } catch (e: Exception) {
@@ -3801,31 +3811,45 @@ class MainActivity : Activity() {
         }
     }
 
-    private data class VideoPortal(val endpoint: URL, val key: String)
+    private data class VideoPortal(val endpoint: URL, val key: String, val profile: String = "")
     private var portalBack: (() -> Unit)? = null
     private var portalPlaybackBack: (() -> Unit)? = null
     private var portalGeneration = 0
 
-    private fun parseVideoPortal(value: String): VideoPortal? {
+    private fun parseVideoPortal(value: String, profile: String = ""): VideoPortal? {
         val match = Regex("""portal::\[key:([^\]\s]+)\](https?://\S+)""", RegexOption.IGNORE_CASE)
             .matchEntire(value.trim()) ?: return null
         val endpoint = runCatching { URL(match.groupValues[2]) }.getOrNull() ?: return null
         if (endpoint.host.isBlank() || endpoint.userInfo != null || endpoint.ref != null) return null
-        return VideoPortal(endpoint, match.groupValues[1])
+        return VideoPortal(endpoint, match.groupValues[1], profile)
     }
 
-    private fun editVideoPortal(authorized: Boolean = false) {
+    private fun portalPreference(profile: String): String = when (profile) {
+        "ilook" -> "ilook_portal_link"
+        "uspeh" -> "uspeh_portal_link"
+        else -> "video_portal_link"
+    }
+
+    private fun openNamedPortal(profile: String) {
+        val portal = parseVideoPortal(prefs.getString(portalPreference(profile), "").orEmpty(), profile)
+        if (portal == null) editVideoPortal(true, profile)
+        else showPortalPage(portal, JSONObject(), if (profile == "ilook") "Онлайн ТВ Э · VPortal" else "Онлайн ТВ У · VPortal") {
+            if (profile == "ilook") showIlookSetup(true) else showUspehSetup(true)
+        }
+    }
+
+    private fun editVideoPortal(authorized: Boolean = false, profile: String = "") {
         if (!authorized) {
-            requirePlaylistPin { editVideoPortal(true) }
+            requirePlaylistPin { editVideoPortal(true, profile) }
             return
         }
         val field = EditText(this).apply {
             hint = "portal::[key:…]https://…/api/v1/"
             setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(prefs.getString("video_portal_link", ""))
+            setText(prefs.getString(portalPreference(profile), ""))
         }
-        val dialog = AlertDialog.Builder(this).setTitle("VPortal").setView(field)
+        val dialog = AlertDialog.Builder(this).setTitle(when (profile) { "ilook" -> "Онлайн ТВ Э · VPortal"; "uspeh" -> "Онлайн ТВ У · VPortal"; else -> "VPortal" }).setView(field)
             .setPositiveButton(tr("Сохранить", "Speichern", "Save"), null)
             .setNegativeButton(tr("Отмена", "Abbrechen", "Cancel"), null).create()
         dialog.setOnShowListener {
@@ -3835,9 +3859,9 @@ class MainActivity : Activity() {
                     field.error = tr("Вставь полную ссылку из кабинета", "Vollständigen Portallink einfügen", "Paste the full portal link")
                     return@setOnClickListener
                 }
-                prefs.edit().putString("video_portal_link", value).apply()
+                prefs.edit().putString(portalPreference(profile), value).apply()
                 dialog.dismiss()
-                if (value.isNotEmpty()) openVideoPortal()
+                if (value.isNotEmpty()) { if (profile.isBlank()) openVideoPortal() else openNamedPortal(profile) }
             }
         }
         dialog.show()
@@ -4041,7 +4065,7 @@ class MainActivity : Activity() {
                     .firstOrNull { it.optString("type") == "category" &&
                         isNewArrivalsCategory(it.optString("title")) }
                     ?.optJSONObject("request")
-                if (rootPage) categories.add(newArrivalsTitle(), android.R.drawable.ic_menu_recent_history,
+                if (rootPage && (portal.profile.isBlank() || providerArrivals != null)) categories.add(newArrivalsTitle(), android.R.drawable.ic_menu_recent_history,
                     Color.rgb(255, 199, 114)) {
                     if (providerArrivals != null) showPortalPage(portal, providerArrivals, newArrivalsTitle(), back = reload)
                     else showPortalArrivals(reload)
@@ -4091,7 +4115,7 @@ class MainActivity : Activity() {
                             .map(String::trim).filter { it.isNotEmpty() && it != "null" }.joinToString(" · ")
                         val entry = Entry(name, direct.orEmpty(), heading, logo = poster.ifBlank { episodeCover.orEmpty() }, type = "movies",
                             description = description, portalRequest = if (direct == null) operation?.toString().orEmpty() else "",
-                            portalCollection = collection, videoMetadata = metadata)
+                            portalCollection = collection, videoMetadata = metadata, portalProfile = portal.profile)
                         val canPlay = direct != null || operation != null
                         val episode = episodeCover != null && canPlay && !collection &&
                             Regex("""(?iu)(?:серия|серии|эпизод|episode|folge|s\d+e\d+|^\s*\d+(?:\s|[.:-]|$))""").containsMatchIn(name)
@@ -4108,7 +4132,7 @@ class MainActivity : Activity() {
                 if (pageEntries.isNotEmpty()) {
                     portalSearchEntries.putAll(pageEntries)
                     while (portalSearchEntries.size > 2000) portalSearchEntries.remove(portalSearchEntries.keys.first())
-                    val pageKey = portal.endpoint.toString() + request.toString() + "#" + page
+                    val pageKey = portal.profile + ":" + portal.endpoint.toString() + request.toString() + "#" + page
                     val previous = portalSeenPages.put(pageKey, pageEntries.keys.toSet())
                     if (previous != null) {
                         pageEntries.forEach { (key, entry) ->
@@ -4680,7 +4704,8 @@ class MainActivity : Activity() {
             tr("Телепрограмма XMLTV", "TV-Programm (XMLTV)", "TV guide (XMLTV)") to { editEpg() },
             tr("Плейлисты видеотеки", "Mediathek-Playlisten", "Video library playlists") to { manageVodPlaylists(true) },
             "VPortal" to { editVideoPortal(true) },
-            "Успех ТВ" to { showUspehSetup(true) },
+            "Онлайн ТВ Э" to { showIlookSetup(true) },
+            "Онлайн ТВ У" to { showUspehSetup(true) },
             tr("Настройка через интернет", "Über Internet einrichten", "Set up over internet") to { showInternetPairing(true) }
         )
         AlertDialog.Builder(this)
@@ -4691,28 +4716,115 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showUspehSetup(authorized: Boolean = false) {
-        if (!authorized) {
-            requirePlaylistPin { showUspehSetup(true) }
+    private fun providerPlaylistIndex(profile: String): Int {
+        if (profile == "ilook") {
+            val keyed = lists.indexOfFirst { it.second == IlookCatalog.SOURCE }
+            if (keyed >= 0) return keyed
+        }
+        val names = if (profile == "ilook") setOf("онлайн тв э", "ilook tv", "ilook", "edem tv", "edem", "эдем", "эдем тв")
+            else setOf("онлайн тв у", "успех тв")
+        return lists.indexOfFirst { it.first.trim().lowercase(Locale.ROOT) in names }
+    }
+
+    private fun openProviderTv(profile: String, guide: Boolean) {
+        val index = providerPlaylistIndex(profile)
+        if (index < 0) {
+            if (profile == "ilook") editIlookKey() else editList(-1, "Онлайн ТВ У")
             return
         }
+        activeList = index
+        saveLists()
+        loadPlaylist(index) { if (guide) showCatalog("guide") else showTvMenu() }
+    }
+
+    private fun showIlookSetup(authorized: Boolean = false) {
+        if (!authorized) { requirePlaylistPin { showIlookSetup(true) }; return }
         val choices = arrayOf(
-            tr("Телеканалы — M3U из личного кабинета", "TV — M3U aus dem Kundenkonto", "TV — M3U from your account"),
-            tr("Видеотека — M3U", "Mediathek — M3U", "Video library — M3U"),
-            tr("Видеотека — VPortal (если выдана ссылка)", "Mediathek — VPortal (falls vorhanden)", "Video library — VPortal (if supplied)"),
-            tr("Настроить через телефон", "Per Handy einrichten", "Set up from phone")
+            tr("Телеканалы", "Fernsehen", "TV channels"),
+            tr("Телегид и архив", "Programm und Archiv", "Guide and catch-up"),
+            tr("Видеотека VPortal", "Mediathek VPortal", "VPortal library"),
+            tr("Настроить ключ iLook TV", "iLook-Schlüssel einrichten", "Configure iLook key"),
+            tr("Подключить M3U из кабинета", "M3U aus dem Kundenkonto", "Account M3U URL"),
+            tr("Настроить VPortal", "VPortal einrichten", "Configure VPortal")
         )
-        AlertDialog.Builder(this).setTitle("Успех ТВ")
+        AlertDialog.Builder(this).setTitle("Онлайн ТВ Э")
             .setItems(choices) { _, choice ->
                 when (choice) {
-                    0 -> editList(-1, "Успех ТВ")
-                    1 -> editVodUrl()
-                    2 -> editVideoPortal(true)
-                    3 -> showRemote(authorized = true)
+                    0 -> openProviderTv("ilook", false)
+                    1 -> openProviderTv("ilook", true)
+                    2 -> openNamedPortal("ilook")
+                    3 -> editIlookKey()
+                    4 -> editList(-1, "Онлайн ТВ Э")
+                    5 -> editVideoPortal(true, "ilook")
                 }
+            }.setNegativeButton(tr("Закрыть", "Schließen", "Close"), null).show()
+    }
+
+    private fun editIlookKey() {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(8)) }
+        body.addView(label(tr("Введи личный ключ и HTTPS-сервер CDN из кабинета iLook. Каталог каналов загружается отдельно, без передачи ключа в сервис каталога.",
+            "Eigenen Schlüssel und HTTPS-CDN aus dem iLook-Konto eingeben. Der Katalog wird ohne Schlüssel geladen.",
+            "Enter your key and HTTPS CDN from your iLook account. Channel metadata is downloaded without your key."), 14f))
+        val key = EditText(this).apply {
+            hint = tr("Ключ доступа", "Zugangsschlüssel", "Access key")
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true); setText(prefs.getString("ilook_key", ""))
+        }
+        val server = EditText(this).apply {
+            hint = tr("Сервер CDN (https://…)", "CDN-Server (https://…)", "CDN server (https://…)")
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            val knownName = lists.getOrNull(activeList)?.first.orEmpty().lowercase(Locale.ROOT)
+            val inferred = if (knownName.contains("ilook") || knownName.contains("edem") || knownName.contains("эдем"))
+                items.asSequence().mapNotNull { IlookCatalog.serverFromStream(it.url) }.firstOrNull().orEmpty() else ""
+            setText(prefs.getString("ilook_server", "").orEmpty().ifBlank { inferred })
+        }
+        body.addView(key); body.addView(server)
+        val dialog = AlertDialog.Builder(this).setTitle("Онлайн ТВ Э · iLook TV").setView(body)
+            .setPositiveButton(tr("Подключить", "Verbinden", "Connect"), null)
+            .setNegativeButton(tr("Отмена", "Abbrechen", "Cancel"), null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val accessKey = key.text.toString().trim()
+                val address = IlookCatalog.normalizeServer(server.text.toString())
+                if (!IlookCatalog.validKey(accessKey)) { key.error = tr("Проверь ключ", "Schlüssel prüfen", "Check key"); return@setOnClickListener }
+                if (address == null) { server.error = tr("Укажи HTTPS-сервер из кабинета iLook", "HTTPS-Server aus dem iLook-Konto eingeben", "Enter HTTPS server from your iLook account"); return@setOnClickListener }
+                prefs.edit().putString("ilook_key", accessKey).putString("ilook_server", address).apply()
+                var index = lists.indexOfFirst { it.second == IlookCatalog.SOURCE }
+                if (index < 0) { lists.add("Онлайн ТВ Э" to IlookCatalog.SOURCE); index = lists.lastIndex }
+                activeList = index
+                saveLists()
+                dialog.dismiss()
+                loadPlaylist(index) { showTvMenu() }
             }
-            .setNegativeButton(tr("Закрыть", "Schließen", "Close"), null)
-            .show()
+        }
+        dialog.show()
+    }
+
+    private fun showUspehSetup(authorized: Boolean = false) {
+        if (!authorized) { requirePlaylistPin { showUspehSetup(true) }; return }
+        val choices = arrayOf(
+            tr("Телеканалы", "Fernsehen", "TV channels"),
+            tr("Телегид и архив", "Programm und Archiv", "Guide and catch-up"),
+            tr("Видеотека VPortal", "Mediathek VPortal", "VPortal library"),
+            tr("Настроить телеканалы — M3U", "TV — M3U einrichten", "Configure TV — M3U"),
+            tr("Видеотека — M3U", "Mediathek — M3U", "Video library — M3U"),
+            tr("Настроить VPortal", "VPortal einrichten", "Configure VPortal"),
+            tr("Настроить через телефон", "Per Handy einrichten", "Set up from phone")
+        )
+        AlertDialog.Builder(this).setTitle("Онлайн ТВ У")
+            .setItems(choices) { _, choice ->
+                when (choice) {
+                    0 -> openProviderTv("uspeh", false)
+                    1 -> openProviderTv("uspeh", true)
+                    2 -> openNamedPortal("uspeh")
+                    3 -> editList(-1, "Онлайн ТВ У")
+                    4 -> editVodUrl()
+                    5 -> editVideoPortal(true, "uspeh")
+                    6 -> showRemote(authorized = true)
+                }
+            }.setNegativeButton(tr("Закрыть", "Schließen", "Close"), null).show()
     }
 
     private fun editXtream(authorized: Boolean = false) {

@@ -11,8 +11,8 @@ android {
         applicationId = "com.vladimirtv.online.test"
         minSdk = 23
         targetSdk = 28
-        versionCode = 6
-        versionName = "4.1.1"
+        versionCode = 7
+        versionName = "4.1.2"
     }
     signingConfigs {
         getByName("debug") {

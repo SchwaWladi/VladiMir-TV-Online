@@ -797,7 +797,7 @@ class MainActivity : Activity() {
                 isFillViewport = true
                 isFocusable = false
                 setBackgroundColor(Color.rgb(19, 28, 43))
-                addView(navigation, ScrollView.LayoutParams(-1, -2))
+                addView(navigation, FrameLayout.LayoutParams(-1, -2))
                 visibility = View.GONE
             }
             homeNavigation = drawer
